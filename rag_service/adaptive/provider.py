@@ -177,7 +177,9 @@ def complete_llm(
 
     if provider == "openai":
         models = [openai_model or model]
-        key = openai_key or api_key
+        if not openai_key:
+            raise RuntimeError("OPENAI_API_KEY is required for OpenAI responses")
+        key = openai_key
     else:
         models = [model] + [item for item in fallbacks if item and item != model]
         key = api_key

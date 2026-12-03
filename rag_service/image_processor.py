@@ -8,15 +8,30 @@ from bs4 import BeautifulSoup
 from typing import Dict, Optional, Tuple
 from urllib.parse import urljoin, urlparse
 
-from adaptive.provider import redact_secrets
+from adaptive.provider import complete_llm, redact_secrets
 
 logger = logging.getLogger("ImageProcessor")
 IMAGE_PROMPT_VERSION = os.getenv("IMAGE_PROMPT_VERSION", "v1")
 
 class ImageProcessor:
     def __init__(self, db_dir: Optional[str] = None):
+        self.vision_provider = os.getenv("IMAGE_VISION_PROVIDER", "gemini").strip().lower()
+        if self.vision_provider not in {"gemini", "openai"}:
+            raise ValueError(f"Unsupported IMAGE_VISION_PROVIDER: {self.vision_provider}")
         self.gemini_key = os.getenv("GEMINI_API_KEY", "")
-        self.vision_model = os.getenv("GEMINI_VISION_MODEL") or os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+        self.openai_key = os.getenv("OPENAI_API_KEY", "")
+        if self.vision_provider == "openai":
+            self.vision_model = os.getenv("OPENAI_VISION_MODEL") or "gpt-6-luna"
+            default_effort = "high" if self.vision_model == "gpt-6-luna" else ""
+            self.vision_reasoning_effort = (
+                os.getenv("OPENAI_VISION_REASONING_EFFORT") or default_effort
+            ).strip().lower()
+            self.cache_model = f"openai:{self.vision_model}"
+            if self.vision_reasoning_effort:
+                self.cache_model += f":{self.vision_reasoning_effort}"
+        else:
+            self.vision_model = os.getenv("GEMINI_VISION_MODEL") or os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+            self.cache_model = self.vision_model
         fallback_str = os.getenv("GEMINI_FALLBACK_MODELS", "gemini-flash-latest,gemini-3.6-flash")
         self.vision_fallbacks = [m.strip() for m in fallback_str.split(",") if m.strip()]
         self.bookstack_internal_url = os.getenv("BOOKSTACK_URL", "http://bookstack:80").rstrip("/")
@@ -103,16 +118,9 @@ class ImageProcessor:
             return "image/gif"
         return "image/png"
 
-    def analyze_image_with_gemini(self, image_bytes: bytes, mime_type: str, alt_text: str = "") -> str:
-        """Calls Gemini 2.5 Flash with multimodal inline_data to generate structured OCR & UI description."""
-        if not self.gemini_key:
-            logger.warning("No GEMINI_API_KEY found, skipping vision analysis.")
-            return ""
-
-        models_to_try = [self.vision_model] + [m for m in self.vision_fallbacks if m != self.vision_model]
-        base64_data = base64.b64encode(image_bytes).decode("utf-8")
-
-        prompt_text = (
+    @staticmethod
+    def _analysis_prompt(alt_text: str) -> str:
+        return (
             "You are an expert AI documentation visual analyzer for a knowledge base RAG system.\n"
             "Analyze this technical screenshot/image thoroughly and concisely:\n"
             "1. SCREEN / UI CONTEXT: Identify what interface, window, dialog, page, or diagram is shown.\n"
@@ -123,6 +131,42 @@ class ImageProcessor:
             "Output your analysis in structured, clean Markdown with bullet points."
         )
 
+    def analyze_image_with_openai(self, image_bytes: bytes, mime_type: str, alt_text: str = "") -> str:
+        prompt = self._analysis_prompt(alt_text)
+        data_url = f"data:{mime_type};base64,{base64.b64encode(image_bytes).decode('ascii')}"
+        content = {
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": prompt},
+                {"type": "input_image", "image_url": data_url, "detail": "high"},
+            ],
+        }
+        high_budget = self.vision_reasoning_effort in {"medium", "high", "xhigh"}
+        return complete_llm(
+            provider="openai",
+            model=self.vision_model,
+            fallbacks=[],
+            api_key="",
+            openai_key=self.openai_key,
+            system_instruction="Describe the supplied image for documentation search.",
+            user_prompt=prompt,
+            contents=[{"parts": [{"responsesItem": content}]}],
+            purpose="image_indexing",
+            timeout_s=90.0 if high_budget else 60.0,
+            max_retries=0,
+            max_output_tokens=4000 if high_budget else 1000,
+            reasoning_effort=self.vision_reasoning_effort,
+        ).text
+
+    def analyze_image_with_gemini(self, image_bytes: bytes, mime_type: str, alt_text: str = "") -> str:
+        """Generate an image description using Gemini's inline image input."""
+        if not self.gemini_key:
+            logger.warning("No GEMINI_API_KEY found, skipping vision analysis.")
+            return ""
+
+        models_to_try = [self.vision_model] + [m for m in self.vision_fallbacks if m != self.vision_model]
+        base64_data = base64.b64encode(image_bytes).decode("utf-8")
+        prompt_text = self._analysis_prompt(alt_text)
         payload = {
             "contents": [
                 {
@@ -243,7 +287,7 @@ class ImageProcessor:
                     vision_model, prompt_version, etag, last_modified, updated_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 """,
-                (src, page_id, img_hash, alt, desc, self.vision_model, os.getenv("IMAGE_PROMPT_VERSION", IMAGE_PROMPT_VERSION), etag, last_modified),
+                (src, page_id, img_hash, alt, desc, self.cache_model, os.getenv("IMAGE_PROMPT_VERSION", IMAGE_PROMPT_VERSION), etag, last_modified),
             )
             conn.commit()
 
@@ -267,6 +311,9 @@ class ImageProcessor:
             return {}
 
         image_descriptions: Dict[str, str] = {}
+        analyze_image = (
+            self.analyze_image_with_openai if self.vision_provider == "openai" else self.analyze_image_with_gemini
+        )
         for img in img_tags:
             src = img.get("src", "").strip()
             alt = img.get("alt", "").strip() or img.get("title", "").strip()
@@ -286,14 +333,14 @@ class ImageProcessor:
                         WHERE image_hash = ? AND vision_model = ? AND prompt_version = ?
                           AND visual_description IS NOT NULL AND visual_description != ''
                         """,
-                        (img_hash, self.vision_model, prompt_version),
+                        (img_hash, self.cache_model, prompt_version),
                     ).fetchone()
                 if cached and cached[0]:
                     self._save_image_cache(src, page_id, img_hash, alt, cached[0], etag, last_modified)
                     image_descriptions[src] = cached[0]
                     continue
                 mime_type = self._detect_mime_type(img_bytes, src)
-                desc = self.analyze_image_with_gemini(img_bytes, mime_type, alt_text=alt)
+                desc = analyze_image(img_bytes, mime_type, alt_text=alt)
                 if desc:
                     self._save_image_cache(src, page_id, img_hash, alt, desc, etag, last_modified)
                     image_descriptions[src] = desc

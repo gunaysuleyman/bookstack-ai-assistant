@@ -11,7 +11,7 @@ The repository contains both the original retrieval path and a newer Adaptive RA
 - Provides tools for document search, accessible catalog counts and book lists, and arithmetic. A model chooses the tool from the meaning of the request, including imperfect spelling; the server validates the tool, scope, and arguments.
 - Checks retrieved evidence before a document answer. It can make one targeted follow-up search, distinguish complete from partial evidence, or ask for clarification instead of filling a gap with an invented fact.
 - Carries bounded conversation history through tool selection, evidence assessment, and answer generation. History helps interpret follow-ups such as “yes”; it is **not** evidence for a factual claim.
-- Indexes BookStack page changes through a durable queue. Optional Gemini vision descriptions are created **at index time**, not every time a user asks about an image.
+- Indexes BookStack page changes through a durable queue and caches optional image descriptions during indexing.
 - Records model usage and evidence metadata for diagnostics without copying passage bodies into the evidence trace.
 
 These controls reduce unsupported answers; they cannot prove that every model judgment or generated sentence is correct. Evaluate answers on your own documents before a broad rollout.
@@ -28,7 +28,7 @@ The service uses SQLite (`rag_state.sqlite`) for the job queue, page/revision st
 
 ## Run locally with Docker Compose
 
-Requirements: Docker with Compose, a BookStack API token for synchronization, and credentials for the chosen model provider. The default Adaptive embedding model is Gemini, so an Adaptive setup using that default also needs `GEMINI_API_KEY` even if OpenAI writes the answers.
+Requirements: Docker with Compose, a BookStack API token for synchronization, and an API key for the configured model provider. The `.env.example` template uses one OpenAI key for answers, embeddings, and image descriptions.
 
 1. Copy the template and set real secrets in `.env`:
 
@@ -80,11 +80,11 @@ No startup full sync runs automatically. If Adaptive indexing is enabled, `WEBHO
 
 Set `ADAPTIVE_INDEXING=1` when the new index should receive queued page changes and full reconciliation. `ENABLE_INDEX_WORKER=1` processes jobs in the service process. To roll back answer traffic, set `ADAPTIVE_RAG=off` and recreate the RAG container; keep the old collection intact. See [operations](docs/rag_operations.md) for the queue, backups, recovery, and rollback procedure.
 
-Changing `EMBEDDING_MODEL_ID` is an index migration, not a harmless configuration edit. A collection built with another embedding model is preserved and startup reports a mismatch. Choose a **new versioned `ADAPTIVE_COLLECTION`**, reconcile it fully, evaluate it, then switch traffic. The default is `gemini-embedding-001`; `all-MiniLM-L6-v2` is an optional local embedder. The test-only `hash-bow` embedder does not measure semantic retrieval quality.
+Changing `EMBEDDING_MODEL_ID` requires a new index. Choose a **new `RAG_DATA_DIR` under `/app/chroma_db`** and a **new `ADAPTIVE_COLLECTION`**, reconcile fully, evaluate, then switch traffic. See the [provider migration procedure](docs/rag_operations.md#migrate-an-existing-deployment-to-openai). The template uses `text-embedding-3-small`. `text-embedding-3-large`, `gemini-embedding-001`, and the local `all-MiniLM-L6-v2` remain available. The test-only `hash-bow` embedder does not measure semantic retrieval quality.
 
 ## Models, images, and cost boundaries
 
-`AI_PROVIDER=gemini` is the template default for answers. `AI_PROVIDER=openai` is also supported via `OPENAI_API_KEY` and `OPENAI_MODEL`. Embeddings are configured separately with `EMBEDDING_MODEL_ID`; the default Gemini embedding model may incur indexing and query costs regardless of which provider answers. Gemini vision, when configured, analyzes permitted images during indexing and caches descriptions by image content, model, and prompt version. Ordinary questions about those images use the stored descriptions; they do not trigger a new vision call.
+`AI_PROVIDER=openai` selects the answer provider. `EMBEDDING_MODEL_ID=text-embedding-3-small` selects OpenAI for document and query embeddings. `IMAGE_VISION_PROVIDER=openai` selects OpenAI for image descriptions. `OPENAI_API_KEY` supplies all three, and `OPENAI_MODEL` and `OPENAI_VISION_MODEL` choose the respective answer and image models. The template uses `gpt-6-luna` with `OPENAI_VISION_REASONING_EFFORT=high` for images. Each index can incur ingestion and query costs. Images are analyzed during indexing, with descriptions cached by image content, model, reasoning effort, and prompt version. Ordinary questions use the stored descriptions.
 
 Images on BookStack's own host may be fetched with BookStack credentials. External image hosts are skipped by default; list only approved hosts in `IMAGE_TRUSTED_HOSTS`. BookStack authorization headers are not forwarded to those external hosts. Avoid enabling unrestricted `IMAGE_ALLOW_EXTERNAL` in production.
 
@@ -106,13 +106,13 @@ python -m pip install -r requirements.txt -r requirements-dev.txt
 python -m pytest -q
 ```
 
-Tests use scripted models and temporary indexes; passing them does not certify live-model answer quality. A synthetic capacity run can use local MiniLM without calling Gemini:
+Tests use scripted models and temporary indexes; passing them does not certify live-model answer quality. A synthetic capacity run can use local MiniLM:
 
 ```bash
 python benchmarks/capacity_smoke.py --pages 10000 --sections 12 --words-per-section 80 --queries 100 --embedder minilm
 ```
 
-That run measures a synthetic corpus and sequential searches, not real BookStack content, Gemini embedding cost, or concurrent production load. For rollout, evaluate a permission-cleared real-document set, check the final evidence IDs as well as answer text, and measure latency and actual provider usage. The [evaluation notes](docs/rag_evaluation.md) and [PISA Final Check cases](docs/pisa_final_check_eval.md) provide historical baselines, not current live-model certification.
+That run measures a synthetic corpus and sequential searches, not real BookStack content, API embedding cost, or concurrent production load. For rollout, evaluate a permission-cleared real-document set, check the final evidence IDs as well as answer text, and measure latency and actual provider usage. The [evaluation notes](docs/rag_evaluation.md) and [PISA Final Check cases](docs/pisa_final_check_eval.md) provide historical baselines, not current live-model certification.
 
 ## Repository map
 

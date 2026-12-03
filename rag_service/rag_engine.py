@@ -5,7 +5,7 @@ import chromadb
 from chromadb.config import Settings as ChromaSettings
 from typing import List, Dict, Any, Optional
 
-from adaptive.embeddings import build_embedding
+from adaptive.embeddings import OPENAI_EMBEDDING_MODELS, build_embedding, collection_embedding_id
 from adaptive.provider import complete_llm
 
 logging.basicConfig(level=logging.INFO)
@@ -39,19 +39,18 @@ class RAGEngine:
         self.collection = self._get_or_create_collection()
 
     def _get_or_create_collection(self):
-        model_id = "custom"
-        name = getattr(self.embedding_fn, "name", None)
-        if callable(name):
-            try:
-                model_id = str(name())
-            except TypeError:
-                model_id = str(name)
+        model_id = collection_embedding_id(self.embedding_fn, default="custom")
         metadata = {"hnsw:space": "cosine", "embedding_model": model_id}
         try:
             existing = self.chroma_client.get_collection(name=self.collection_name)
         except Exception:
             existing = None
         if existing is not None and (existing.metadata or {}).get("embedding_model") != model_id:
+            if model_id in OPENAI_EMBEDDING_MODELS:
+                raise RuntimeError(
+                    f"Embedding model mismatch for legacy collection {self.collection_name!r}. "
+                    "Use a separate RAG_DATA_DIR for the new index."
+                )
             logger.warning(
                 "Legacy collection %s uses a different embedding model; preserving it. "
                 "Use a versioned collection for migration.",

@@ -60,6 +60,76 @@ Geri yüklemeden önce servisi durdurun. Tek süreç sahip olduğu için kopya, 
 
 Sır değiştirmek: `RAG_SECRET_TOKEN` değerini BookStack ve RAG ortamında birlikte değiştirin; `WEBHOOK_SECRET` değerini BookStack webhook ayarındaki URL ile eşleyin; sonra kontrollü konteyner yeniden oluşturması yapın. Eski imzalı sayfa token'ları TTL sonunda reddedilir. Mevcut MariaDB volume'unda yalnız `.env` içindeki `DB_PASS` değişikliği veritabanı kullanıcı şifresini değiştirmez; önce gerçek DB kullanıcısını döndürün, ardından `.env` değerini güncelleyin. Mevcut BookStack `APP_KEY` değerini veri şifrelemesi ve oturumlara etkisini değerlendirmeden değiştirmeyin. Bu iki işlem için doğrulanmış yedek ve bakım penceresi gerekir.
 
+## Migrate an existing deployment to OpenAI
+
+Keep the current RAG instance serving its index during preparation. The staging instance uses a separate directory for Chroma, the job queue, revision state, and the image cache. Both directories live on the existing RAG volume. Use a fresh directory name if that path has already been used with a different model.
+
+1. Make the updated source available on the server and verify the current `OPENAI_API_KEY` can use `/v1/responses` and `/v1/embeddings`. Keep a private copy of the active `.env` for rollback. From the Compose project directory, create a private settings file containing only these overrides:
+
+   ```dotenv
+   AI_PROVIDER=openai
+   EMBEDDING_MODEL_ID=text-embedding-3-small
+   IMAGE_VISION_PROVIDER=openai
+   OPENAI_VISION_MODEL=gpt-6-luna
+   OPENAI_VISION_REASONING_EFFORT=high
+   GEMINI_API_KEY=
+   RAG_DATA_DIR=/app/chroma_db/openai-v1
+   ADAPTIVE_COLLECTION=bookstack_articles_openai_pc_v1
+   ADAPTIVE_RAG=on
+   ADAPTIVE_INDEXING=1
+   ENABLE_INDEX_WORKER=1
+   ```
+
+2. Set `openai_settings` to the path of that file. Start a staging instance with its own data directory and an unpublished port:
+
+   ```bash
+   docker compose --env-file .env --env-file "$openai_settings" run \
+     --no-deps --detach --rm --name bookstack_rag_openai_staging rag_service
+   ```
+
+3. Check readiness and queue a full reconciliation. The worker reads pages visible to the configured BookStack token and writes to the new index. This run sends indexed text and eligible images to OpenAI and incurs API usage.
+
+   ```bash
+   docker exec -i bookstack_rag_openai_staging python - <<'PY'
+   import os
+   import httpx
+
+   base = "http://127.0.0.1:8000"
+   health = httpx.get(f"{base}/health").raise_for_status().json()
+   ready = httpx.get(f"{base}/ready").raise_for_status().json()
+   assert health["provider"] == "openai"
+   assert health["chroma_dir"] == "/app/chroma_db/openai-v1"
+   assert ready["embedding_model_id"] == "text-embedding-3-small"
+   assert ready["active_collection"] == "bookstack_articles_openai_pc_v1"
+   assert os.environ.get("IMAGE_VISION_PROVIDER") == "openai"
+   assert os.environ.get("OPENAI_VISION_MODEL") == "gpt-6-luna"
+   assert os.environ.get("OPENAI_VISION_REASONING_EFFORT") == "high"
+   assert not os.environ.get("GEMINI_API_KEY")
+   headers = {"X-RAG-Token": os.environ["RAG_SECRET_TOKEN"]}
+   print(httpx.post(f"{base}/api/sync", headers=headers).raise_for_status().json())
+   PY
+   ```
+
+4. Check the queue and published page count in staging. Wait for `done` to increase and for `queued`, `leased`, and `dead` to be zero. Confirm the page count and run a test query from an authorized scope before switching traffic. `/ready` can return 200 when a collection is empty, so use the queue, page count, and retrieval results as well.
+
+   ```bash
+   docker exec bookstack_rag_openai_staging python -m adaptive.cli status
+   docker exec -i bookstack_rag_openai_staging python - <<'PY'
+   import os
+   import sqlite3
+   from pathlib import Path
+
+   db = Path(os.environ["RAG_STATE_DIR"]) / "rag_state.sqlite"
+   with sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True) as conn:
+       pages = conn.execute(
+           "SELECT COUNT(*) FROM page_state WHERE status = 'published' AND active_revision IS NOT NULL"
+       ).fetchone()[0]
+   print(f"Published pages: {pages}")
+   PY
+   ```
+5. Stop staging with `docker stop bookstack_rag_openai_staging`. Merge the staging settings into the production `.env`, keeping its other values, and run `docker compose up -d --no-deps --force-recreate rag_service`. Reconcile once more to pick up BookStack edits since staging began. Reload the BookStack page to obtain a new user scope, verify that the widget cites an accessible page, and confirm that a new page change reaches the index.
+6. To roll back, restore the saved `.env` and recreate only `rag_service`. The old directory still contains its own index, image cache, and revision state. Reconcile against current BookStack content after rolling back.
+
 ## Test komutları
 
 `rag_service` dizininde, ağa ve üretim volume'una gerek olmadan:

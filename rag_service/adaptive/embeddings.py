@@ -12,6 +12,7 @@ from adaptive.provider import redact_secrets
 
 
 _TOKEN = re.compile(r"\w+", re.UNICODE)
+OPENAI_EMBEDDING_MODELS = {"text-embedding-3-small", "text-embedding-3-large"}
 
 
 class HashEmbeddingFunction(EmbeddingFunction[Documents]):
@@ -159,10 +160,78 @@ def _normalize(vector: List[float]) -> List[float]:
     return [value / norm for value in vector]
 
 
+class OpenAIEmbeddingFunction(EmbeddingFunction[Documents]):
+    def __init__(
+        self,
+        model_id: str = "text-embedding-3-small",
+        api_key: str = "",
+        transport: httpx.BaseTransport | None = None,
+    ):
+        self.model_id = model_id
+        self.api_key = api_key or os.getenv("OPENAI_API_KEY", "")
+        self.transport = transport
+
+    @staticmethod
+    def name() -> str:
+        return "openai-embeddings"
+
+    def get_config(self) -> Dict[str, str]:
+        return {"model_id": self.model_id}
+
+    @staticmethod
+    def build_from_config(config: Dict[str, str]) -> "OpenAIEmbeddingFunction":
+        return OpenAIEmbeddingFunction(model_id=config["model_id"])
+
+    def default_space(self) -> str:
+        return "cosine"
+
+    def __call__(self, input: Documents) -> Embeddings:
+        if not input:
+            return []
+        if not self.api_key:
+            raise RuntimeError("OPENAI_API_KEY is required for OpenAI embeddings")
+
+        vectors = []
+        with httpx.Client(timeout=60.0, transport=self.transport) as client:
+            for start in range(0, len(input), 32):
+                batch = [text if text and text.strip() else " " for text in input[start:start + 32]]
+                try:
+                    response = client.post(
+                        "https://api.openai.com/v1/embeddings",
+                        headers={"Authorization": f"Bearer {self.api_key}"},
+                        json={"model": self.model_id, "input": batch, "encoding_format": "float"},
+                    )
+                    response.raise_for_status()
+                    rows = sorted(response.json()["data"], key=lambda row: row["index"])
+                    if [row["index"] for row in rows] != list(range(len(batch))):
+                        raise ValueError("Incomplete embedding batch")
+                    vectors.extend(row["embedding"] for row in rows)
+                except (httpx.HTTPError, AttributeError, KeyError, TypeError, ValueError) as exc:
+                    cleaned = redact_secrets(str(exc), [self.api_key])
+                    raise RuntimeError(f"OpenAI embedding failed: {cleaned}") from None
+        return vectors
+
+
+def collection_embedding_id(embedding_function, default: str = "") -> str:
+    if isinstance(embedding_function, OpenAIEmbeddingFunction):
+        return embedding_function.model_id
+    name = getattr(embedding_function, "name", None)
+    if callable(name):
+        try:
+            return str(name())
+        except TypeError:
+            return str(name)
+    return str(name or default)
+
+
 def build_embedding(model_id: str = ""):
     chosen = model_id or os.getenv("EMBEDDING_MODEL_ID", "gemini-embedding-001")
     if chosen == "hash-bow":
         return HashEmbeddingFunction()
     if chosen == "all-MiniLM-L6-v2":
         return embedding_functions.DefaultEmbeddingFunction()
-    return GeminiEmbeddingFunction(model_id=chosen)
+    if chosen in OPENAI_EMBEDDING_MODELS:
+        return OpenAIEmbeddingFunction(model_id=chosen)
+    if chosen.removeprefix("models/").startswith("gemini-"):
+        return GeminiEmbeddingFunction(model_id=chosen)
+    raise ValueError(f"Unsupported EMBEDDING_MODEL_ID: {chosen}")

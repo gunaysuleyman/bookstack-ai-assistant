@@ -4,15 +4,7 @@ from typing import List, Optional, Sequence
 import chromadb
 from chromadb.config import Settings as ChromaSettings
 
-
-def _model_id(embedding_function) -> str:
-    name = getattr(embedding_function, "name", None)
-    if callable(name):
-        try:
-            return str(name())
-        except TypeError:
-            return str(name)
-    return str(name or "")
+from adaptive.embeddings import collection_embedding_id
 
 
 class VectorIndex:
@@ -21,7 +13,7 @@ class VectorIndex:
         self.path = path
         self.collection_name = collection_name
         self.embedding_function = embedding_function
-        self.embedding_model_id = _model_id(embedding_function)
+        self.embedding_model_id = collection_embedding_id(embedding_function)
         self.embed_calls = 0
         self.client = chromadb.PersistentClient(
             path=path,

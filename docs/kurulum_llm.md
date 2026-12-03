@@ -15,9 +15,9 @@ Kod `./rag_service` dizininden konteynere bağlanır. İmajı yeniden derlemek, 
 ## Model ayrımı
 
 - Cevap modeli OpenAI Responses API: `AI_PROVIDER=openai`, `OPENAI_MODEL=gpt-6-luna`, akıl yürütme `medium`.
-- Gömme modeli Gemini'de kalır: `EMBEDDING_MODEL_ID=gemini-embedding-001`. Bunu değiştirmek yeni bir `ADAPTIVE_COLLECTION` adı ve kontrollü tam indeks ister. Mevcut koleksiyonun üstüne yazma.
-- Görsel açıklama indeks sırasında Gemini vision ile yapılır. Cevap anında görsel çağrısı yoktur.
-- `gpt-6-luna` fiyatı, kayıt anında satıra yazılır: giriş 0,10 USD / 1 milyon token, çıkış 0,50 USD / 1 milyon token. Çıkış tokenine akıl yürütme dahildir. Gemini gömme bu dolar tutarının dışındadır.
+- Gömme modeli OpenAI `text-embedding-3-small`. Mevcut bir kurulumu taşırken yeni `RAG_DATA_DIR` ve `ADAPTIVE_COLLECTION` ile [geçiş prosedürünü](rag_operations.md#migrate-an-existing-deployment-to-openai) uygula.
+- Görsel açıklama indeks sırasında OpenAI `gpt-6-luna` ve `high` akıl yürütme ayarıyla yapılır ve kaydedilir. Sorular önceden kaydedilmiş açıklamaları kullanır.
+- `gpt-6-luna` fiyatı, kayıt anında satıra yazılır: giriş 0,10 USD / 1 milyon token, çıkış 0,50 USD / 1 milyon token. Çıkış tokenine akıl yürütme dahildir. Gömme ve görsel analiz ayrı API kullanımıdır.
 
 ## Yapma
 
@@ -68,17 +68,17 @@ ADAPTIVE_INDEXING=1
 ENABLE_INDEX_WORKER=1
 ADAPTIVE_TOOLS=1
 MAX_MODEL_CALLS=3
-EMBEDDING_MODEL_ID=gemini-embedding-001
-ADAPTIVE_COLLECTION=bookstack_articles_pc_v1
+RAG_DATA_DIR=/app/chroma_db/openai-v1
+EMBEDDING_MODEL_ID=text-embedding-3-small
+ADAPTIVE_COLLECTION=bookstack_articles_openai_pc_v1
 
 IMAGE_TRUSTED_HOSTS=
 IMAGE_ALLOW_EXTERNAL=0
 
 AI_PROVIDER=openai
-GEMINI_API_KEY=<gemini anahtarı>
-GEMINI_MODEL=gemini-3.8-flash
-GEMINI_VISION_MODEL=gemini-3.8-flash
-GEMINI_FALLBACK_MODELS=gemini-flash-latest,gemini-3.6-flash
+IMAGE_VISION_PROVIDER=openai
+OPENAI_VISION_MODEL=gpt-6-luna
+OPENAI_VISION_REASONING_EFFORT=high
 
 OPENAI_API_KEY=<openai anahtarı>
 OPENAI_MODEL=gpt-6-luna
