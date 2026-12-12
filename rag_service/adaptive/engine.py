@@ -5,7 +5,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from adaptive.config import Settings
 from adaptive.contracts import AuthorizationScope, EvidenceAssessment, QueryPlan, RetrievalCandidate
-from adaptive.hybrid import HybridSearcher, dedupe_candidates
+from adaptive.hybrid import HybridSearcher, dedupe_candidates, rank_candidates
 from adaptive.packer import pack_context
 from adaptive.provider import BudgetExhausted, CallBudget, FunctionCall, bind_budget, function_response_content, remaining_model_calls
 from adaptive.router import fold, route_query
@@ -104,7 +104,7 @@ class AdaptiveEngine:
         self.searcher = HybridSearcher(
             store, vectors, acl_batch=settings.acl_batch, hierarchy_search=settings.hierarchy_search,
         )
-        self.tools = ToolRegistry(store, self.searcher, settings)
+        self.tools = ToolRegistry(store, self.searcher, settings, reranker=reranker)
         self._clock = clock
 
     def answer(
@@ -233,7 +233,7 @@ class AdaptiveEngine:
                 if library_fallback:
                     decision = resolve_route("route", {"intent": "document"}, query)
                     decision["reason"] = "no_current_page_library_fallback"
-                payload = self._execute_decision(decision, scope, current_page)
+                payload = self._execute_decision(decision, scope, current_page, query)
                 if library_fallback:
                     payload["search_scope"] = "library"
                 if decision["validation"] == "accepted" and decision["tool"] and not payload.get("ok"):
@@ -285,8 +285,12 @@ class AdaptiveEngine:
                     f"reason={reroute_reason}. Call route once with a different intent, or clarify."
                 )
                 continue
+            if outcome["reason"] == "invalid_judgment" and trace["candidate_chunk_ids"]:
+                message, stop = _search_unavailable(query), "evidence_error"
+            else:
+                message, stop = _missing_answer(query), "missing"
             return self._with_routing(
-                self._finish(_missing_answer(query), [], "missing", 1, plan, [], 0, diagnostics),
+                self._finish(message, [], stop, 1, plan, [], 0, diagnostics),
                 trace,
                 routing,
                 reroute_reason,
@@ -334,12 +338,15 @@ class AdaptiveEngine:
         dropped = [call for call in calls if call not in kept]
         return kept, dropped
 
-    def _execute_decision(self, decision: dict, scope, current_page) -> dict:
+    def _execute_decision(self, decision: dict, scope, current_page, original_query: str) -> dict:
         if decision["validation"] != "accepted":
             return {"ok": False, "error": decision["reason"]}
         if not decision["tool"]:
             return {"ok": True, "intent": decision["intent"]}
-        return self.tools.execute(decision["tool"], decision["args"], scope, current_page=current_page)
+        metadata = {}
+        if decision["tool"] == "document_search" and (self.settings.multi_query or self.settings.reranker_enabled):
+            metadata["original_query"] = original_query
+        return self.tools.execute(decision["tool"], decision["args"], scope, current_page=current_page, **metadata)
 
     def _route_outcome(self, query: str, decisions: List[dict], payloads: List[dict], scope, current_page=None, history_text: str = "") -> dict:
         trace = self._blank_trace()
@@ -448,7 +455,11 @@ class AdaptiveEngine:
                         self.settings.max_tool_result_passages,
                         candidates,
                         history_text=history_text,
-                        search_queries=[str(step["payload"].get("query") or "") for step in searches],
+                        search_queries=[
+                            query
+                            for step in searches
+                            for query in step["payload"].get("queries", [str(step["payload"].get("query") or "")])
+                        ],
                         include_metadata=self.settings.hierarchy_search,
                     ),
                     "evidence_judge",
@@ -849,16 +860,14 @@ class AdaptiveEngine:
         return pages
 
     def _rerank(self, query: str, candidates: List[RetrievalCandidate]) -> List[RetrievalCandidate]:
-        if not self.settings.reranker_enabled or self.reranker is None:
-            for candidate in candidates:
-                candidate.channel = "hybrid_rrf"
-            return candidates
-        scored = []
+        if self.settings.reranker_enabled:
+            try:
+                return rank_candidates(query, candidates, self.reranker)
+            except Exception:
+                logger.warning("Reranking failed; keeping retrieval ranks")
         for candidate in candidates:
-            score = float(self.reranker(query, candidate.text))
-            scored.append(candidate.model_copy(update={"rerank_score": score, "channel": "reranker"}))
-        scored.sort(key=lambda item: item.rerank_score or 0.0, reverse=True)
-        return scored
+            candidate.channel = "hybrid_rrf"
+        return candidates
 
     def _compose(self, query, package, history, stop_reason: str) -> str:
         passages = self._extractive(package.selected)
@@ -977,7 +986,7 @@ class AdaptiveEngine:
             payload["evidence_page_ids"] = [source["page_id"] for source in sources]
             payload["assessments"] = [item.model_dump() for item in assessments]
             payload["intent"] = plan.intent
-            payload["reranker"] = "enabled" if self.settings.reranker_enabled and self.reranker else "fallback_rrf"
+            payload["reranker"] = ("custom" if self.reranker else "term_overlap") if self.settings.reranker_enabled else "fallback_rrf"
         else:
             payload.pop("stop_reason", None)
             payload.pop("extra_rounds", None)

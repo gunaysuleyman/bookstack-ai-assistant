@@ -60,6 +60,7 @@ class Settings:
     max_tool_result_passages: int
     catalog_book_page_size: int
     hierarchy_search: bool = False
+    multi_query: bool = False
 
 
 def load_settings() -> Settings:
@@ -108,6 +109,7 @@ def load_settings() -> Settings:
         max_tool_result_passages=int(os.getenv("MAX_TOOL_RESULT_PASSAGES", "8")),
         catalog_book_page_size=int(os.getenv("CATALOG_BOOK_PAGE_SIZE", "20")),
         hierarchy_search=_flag("ADAPTIVE_HIERARCHY_SEARCH"),
+        multi_query=_flag("ADAPTIVE_MULTI_QUERY"),
     )
 
 
@@ -129,5 +131,7 @@ def manifest(settings: Settings) -> dict:
         "token_ttl_seconds": settings.token_ttl_seconds,
         "tools_enabled": settings.tools_enabled,
         "hierarchy_search": settings.hierarchy_search,
+        "multi_query": settings.multi_query,
+        "reranker_enabled": settings.reranker_enabled,
         "max_model_calls": settings.max_model_calls,
     }

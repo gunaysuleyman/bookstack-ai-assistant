@@ -165,6 +165,22 @@ class HybridSearcher:
         return ids
 
 
+def rank_candidates(
+    query: str, candidates: Sequence[RetrievalCandidate], scorer=None,
+) -> List[RetrievalCandidate]:
+    query_terms = set(_FTS_TOKEN.findall(query.casefold()))
+    scored = []
+    for candidate in candidates:
+        if scorer is None:
+            searchable = f"{candidate.title} {candidate.heading} {candidate.text}".casefold()
+            terms = set(_FTS_TOKEN.findall(searchable))
+            score = len(query_terms & terms) / max(1, len(query_terms))
+        else:
+            score = float(scorer(query, candidate.text))
+        scored.append(candidate.model_copy(update={"rerank_score": score, "channel": "reranker"}))
+    return sorted(scored, key=lambda item: item.rerank_score or 0.0, reverse=True)
+
+
 def dedupe_candidates(candidates: Sequence[RetrievalCandidate]) -> List[RetrievalCandidate]:
     kept: List[RetrievalCandidate] = []
     for candidate in candidates:

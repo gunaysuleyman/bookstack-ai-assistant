@@ -1,5 +1,6 @@
 import ast
 import json
+import logging
 import operator
 import re
 from typing import Any, Dict, List, Literal, Optional
@@ -7,11 +8,13 @@ from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field, ValidationError
 
 from adaptive.contracts import AuthorizationScope, RetrievalCandidate
-from adaptive.hybrid import HybridSearcher, dedupe_candidates
+from adaptive.hybrid import HybridSearcher, dedupe_candidates, rank_candidates, reciprocal_rank_fusion
 from adaptive.router import fold
 from adaptive.store import StateStore
 from adaptive.tokenizer import cover_markdown, estimate_tokens, truncate_markdown
 
+
+logger = logging.getLogger("AdaptiveTools")
 
 TOOL_NAMES = (
     "summarize_current_page",
@@ -334,10 +337,11 @@ def serialize_passages(selected: List[RetrievalCandidate], max_tokens: int = 220
 
 
 class ToolRegistry:
-    def __init__(self, store: StateStore, searcher: HybridSearcher, settings):
+    def __init__(self, store: StateStore, searcher: HybridSearcher, settings, reranker=None):
         self.store = store
         self.searcher = searcher
         self.settings = settings
+        self.reranker = reranker
 
     def execute(
         self,
@@ -345,6 +349,8 @@ class ToolRegistry:
         args: Dict[str, Any],
         scope: AuthorizationScope,
         current_page: Optional[Dict[str, Any]] = None,
+        *,
+        original_query: str = "",
     ) -> Dict[str, Any]:
         if name not in TOOL_NAMES:
             return {"ok": False, "error": "unknown_tool"}
@@ -359,7 +365,7 @@ class ToolRegistry:
             if name == "search_current_page":
                 return self._search_current_page(DocumentSearchArgs.model_validate(args or {}), scope, current_page)
             if name == "document_search":
-                return self._document_search(DocumentSearchArgs.model_validate(args or {}), scope)
+                return self._document_search(DocumentSearchArgs.model_validate(args or {}), scope, original_query=original_query)
             if name == "catalog_counts":
                 return {"ok": True, **compact_catalog_counts(self.store.catalog_counts(allowed))}
             if name == "catalog_list_books":
@@ -403,12 +409,29 @@ class ToolRegistry:
             "section_count": len(sections),
         }
 
-    def _document_search(self, parsed: DocumentSearchArgs, scope: AuthorizationScope) -> Dict[str, Any]:
+    def _document_search(
+        self, parsed: DocumentSearchArgs, scope: AuthorizationScope, *, original_query: str = "",
+    ) -> Dict[str, Any]:
         cap = max(1, int(self.settings.max_tool_result_passages))
         limit = min(parsed.limit, cap, self.settings.max_candidates)
-        found = self.searcher.search(parsed.query, scope, limit)
-        selected = [item for item in dedupe_candidates(found) if scope.allows(item.page_id)][:limit]
-        return {"ok": True, "query": parsed.query, "passages": serialize_passages(selected)}
+        fetch = self.settings.max_candidates if self.settings.reranker_enabled else limit
+        queries = [parsed.query]
+        original = original_query.strip()[:2000]
+        if self.settings.multi_query and original and original.casefold() != parsed.query.casefold():
+            queries.insert(0, original)
+        rankings = [self.searcher.search(query, scope, fetch) for query in queries]
+        found = rankings[0]
+        if len(rankings) > 1:
+            by_id = {item.chunk_id: item for ranking in rankings for item in ranking}
+            scores = reciprocal_rank_fusion([[item.chunk_id for item in ranking] for ranking in rankings])
+            found = [by_id[chunk_id] for chunk_id in sorted(scores, key=scores.get, reverse=True)]
+        selected = [item for item in dedupe_candidates(found) if scope.allows(item.page_id)]
+        if self.settings.reranker_enabled:
+            try:
+                selected = rank_candidates(original or parsed.query, selected, self.reranker)
+            except Exception:
+                logger.warning("Reranking failed; keeping retrieval ranks")
+        return {"ok": True, "query": parsed.query, "queries": queries, "passages": serialize_passages(selected[:limit])}
 
     def _search_current_page(
         self, parsed: DocumentSearchArgs, scope: AuthorizationScope, current_page: Optional[Dict[str, Any]]
