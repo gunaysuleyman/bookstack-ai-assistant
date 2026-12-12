@@ -235,6 +235,81 @@ class StateStore:
             """
         )
 
+        self._init_page_metadata_search()
+
+    def _init_page_metadata_search(self) -> None:
+        with self.transaction():
+            existing = self.conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name = 'page_metadata_fts'"
+            ).fetchone()
+            if existing:
+                return
+            self.conn.execute("""
+                CREATE VIRTUAL TABLE page_metadata_fts USING fts5(
+                    title, book_name, chapter_name, shelf_names,
+                    tokenize = "unicode61 remove_diacritics 2"
+                )
+            """)
+            self.conn.execute("""
+                INSERT INTO page_metadata_fts(rowid, title, book_name, chapter_name, shelf_names)
+                SELECT page_id, title, book_name, chapter_name, shelf_names FROM page_state
+                WHERE status = 'published'
+            """)
+            self.conn.execute("""
+                CREATE TRIGGER page_metadata_insert AFTER INSERT ON page_state
+                WHEN new.status = 'published' BEGIN
+                    INSERT INTO page_metadata_fts(rowid, title, book_name, chapter_name, shelf_names)
+                    VALUES (new.page_id, new.title, new.book_name, new.chapter_name, new.shelf_names);
+                END
+            """)
+            self.conn.execute("""
+                CREATE TRIGGER page_metadata_update
+                AFTER UPDATE OF status, title, book_name, chapter_name, shelf_names ON page_state BEGIN
+                    DELETE FROM page_metadata_fts WHERE rowid = old.page_id;
+                    INSERT INTO page_metadata_fts(rowid, title, book_name, chapter_name, shelf_names)
+                    SELECT new.page_id, new.title, new.book_name, new.chapter_name, new.shelf_names
+                    WHERE new.status = 'published';
+                END
+            """)
+            self.conn.execute("""
+                CREATE TRIGGER page_metadata_delete AFTER DELETE ON page_state BEGIN
+                    DELETE FROM page_metadata_fts WHERE rowid = old.page_id;
+                END
+            """)
+
+    def metadata_page_ids(
+        self, match: str, limit: int, allowed: Optional[Sequence[int]], *, bookstack_only: bool = False,
+    ) -> List[int]:
+        if not match or limit <= 0 or allowed == []:
+            return []
+        filters = ["page_metadata_fts MATCH ?"]
+        params: List[Any] = [match]
+        if bookstack_only:
+            filters.append("rowid > 0")
+        if allowed is not None:
+            filters.append("rowid IN (SELECT value FROM json_each(?))")
+            params.append(json.dumps(list(allowed)))
+        rows = self.conn.execute(
+            f"""
+            SELECT rowid AS page_id FROM page_metadata_fts
+            WHERE {" AND ".join(filters)}
+            ORDER BY bm25(page_metadata_fts, 4.0, 2.0, 2.0, 1.0), rowid
+            LIMIT ?
+            """,
+            [*params, limit],
+        ).fetchall()
+        return [int(row["page_id"]) for row in rows]
+
+    def first_chunk_id(self, page_id: int, revision_id: str) -> Optional[str]:
+        row = self.conn.execute(
+            """
+            SELECT chunk_id FROM chunk_records WHERE page_id = ? AND revision_id = ?
+            ORDER BY ordinal LIMIT 1
+            """,
+            (page_id, revision_id),
+        ).fetchone()
+        return str(row["chunk_id"]) if row else None
+
     def transaction(self):
         return _Transaction(self._raw, self._lock)
 

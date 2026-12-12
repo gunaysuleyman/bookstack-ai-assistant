@@ -101,7 +101,9 @@ class AdaptiveEngine:
         self.settings = settings
         self.llm = llm
         self.reranker = reranker
-        self.searcher = HybridSearcher(store, vectors, acl_batch=settings.acl_batch)
+        self.searcher = HybridSearcher(
+            store, vectors, acl_batch=settings.acl_batch, hierarchy_search=settings.hierarchy_search,
+        )
         self.tools = ToolRegistry(store, self.searcher, settings)
         self._clock = clock
 
@@ -447,6 +449,7 @@ class AdaptiveEngine:
                         candidates,
                         history_text=history_text,
                         search_queries=[str(step["payload"].get("query") or "") for step in searches],
+                        include_metadata=self.settings.hierarchy_search,
                     ),
                     "evidence_judge",
                 )

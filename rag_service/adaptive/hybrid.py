@@ -33,10 +33,13 @@ def reciprocal_rank_fusion(rankings: Sequence[Sequence[str]], k: int = 60) -> Di
 
 
 class HybridSearcher:
-    def __init__(self, store: StateStore, vectors: VectorIndex, acl_batch: int = 200):
+    def __init__(
+        self, store: StateStore, vectors: VectorIndex, acl_batch: int = 200, *, hierarchy_search: bool = False,
+    ):
         self.store = store
         self.vectors = vectors
         self.acl_batch = acl_batch
+        self.hierarchy_search = hierarchy_search
 
     def search(
         self,
@@ -51,13 +54,15 @@ class HybridSearcher:
             return []
         active_map = active if active is not None else self.store.active_revision_map()
         allowed = None if scope.allows_all() else set(scope.allowed_page_ids or [])
+        bookstack_only = scope.source_namespace == "bookstack"
         try:
-            vector_ids = self._vector_ranks(query, allowed, limit, bookstack_only=scope.source_namespace == "bookstack")
+            vector_ids = self._vector_ranks(query, allowed, limit, bookstack_only=bookstack_only)
         except Exception:
             logger.warning("Vector search unavailable; using lexical search")
             vector_ids = []
-        lexical_ids = self._lexical_ranks(query, allowed, active_map, limit, bookstack_only=scope.source_namespace == "bookstack")
-        fused = reciprocal_rank_fusion([vector_ids, lexical_ids])
+        lexical_ids = self._lexical_ranks(query, allowed, active_map, limit, bookstack_only=bookstack_only)
+        hierarchy_ids = self._hierarchy_ranks(query, limit, allowed, active_map, bookstack_only=bookstack_only) if self.hierarchy_search else []
+        fused = reciprocal_rank_fusion([vector_ids, lexical_ids, hierarchy_ids])
         if not fused:
             return []
         ordered = sorted(fused, key=lambda chunk_id: fused[chunk_id], reverse=True)
@@ -89,12 +94,33 @@ class HybridSearcher:
                     vector_rank=vector_rank.get(chunk_id),
                     lexical_rank=lexical_rank.get(chunk_id),
                     fusion_score=fused[chunk_id],
-                    channel="hybrid",
+                    channel="hierarchy" if chunk_id in hierarchy_ids and chunk_id not in vector_rank and chunk_id not in lexical_rank else "hybrid",
                 )
             )
             if len(candidates) >= limit:
                 break
         return candidates
+
+    def _hierarchy_ranks(self, query, limit, allowed, active_map, *, bookstack_only):
+        match = fts_match(query)
+        page_ids = self.store.metadata_page_ids(
+            match, min(limit, 6), sorted(allowed) if allowed is not None else None, bookstack_only=bookstack_only,
+        )
+        if not page_ids:
+            return []
+        matched = {}
+        for row in self.store.lexical_search(match, limit, page_ids=page_ids):
+            page_id = int(row["page_id"])
+            if active_map.get(page_id) == row["revision_id"]:
+                matched.setdefault(page_id, str(row["chunk_id"]))
+        chunks = []
+        for page_id in page_ids:
+            revision_id = active_map.get(page_id)
+            if revision_id:
+                chunk_id = matched.get(page_id) or self.store.first_chunk_id(page_id, revision_id)
+                if chunk_id:
+                    chunks.append(chunk_id)
+        return chunks
 
     def _vector_ranks(self, query: str, allowed: Optional[set], limit: int, *, bookstack_only: bool = False) -> List[str]:
         fetch = max(limit, 1)

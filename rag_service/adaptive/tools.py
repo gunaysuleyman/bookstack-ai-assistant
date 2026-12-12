@@ -483,6 +483,8 @@ def evidence_judge_prompt(
     passages: List[dict],
     history_text: str = "",
     search_queries: Optional[List[str]] = None,
+    *,
+    include_metadata: bool = False,
 ) -> str:
     lines = []
     if history_text:
@@ -497,6 +499,7 @@ def evidence_judge_prompt(
                 {
                     "chunk_id": item.get("chunk_id"),
                     "page_id": item.get("page_id"),
+                    **({"title": item.get("title", ""), "heading": item.get("heading", "")} if include_metadata else {}),
                     "text": item.get("text") or "",
                 },
                 ensure_ascii=False,
