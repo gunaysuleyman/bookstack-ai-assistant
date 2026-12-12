@@ -129,10 +129,12 @@ class HybridSearcher:
             return [row["chunk_id"] for row in rows]
         ids: List[str] = []
         ranked = []
-        allowed_list = list(allowed)
-        for start in range(0, len(allowed_list), self.acl_batch):
-            batch = allowed_list[start : start + self.acl_batch]
-            rows = self.vectors.query(query, fetch, where={"page_id": {"$in": batch}})
+        allowed_list = sorted(allowed)
+        batch_size = max(1, self.acl_batch)
+        query_options = {"embedding": self.vectors.embed_query(query)} if len(allowed_list) > batch_size else {}
+        for start in range(0, len(allowed_list), batch_size):
+            batch = allowed_list[start : start + batch_size]
+            rows = self.vectors.query(query, fetch, where={"page_id": {"$in": batch}}, **query_options)
             ranked.extend(rows)
         ranked.sort(key=lambda row: row.get("distance") if row.get("distance") is not None else 999)
         for row in ranked:

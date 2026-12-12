@@ -50,7 +50,14 @@ class VectorIndex:
             return
         self.collection.delete(ids=list(ids))
 
-    def query(self, text: str, n_results: int, where: Optional[dict] = None) -> List[dict]:
+    def embed_query(self, text: str) -> Sequence[float]:
+        if "embed_query" in type(self.embedding_function).__dict__:
+            return self.embedding_function.embed_query(text)
+        return self.embedding_function([text])[0]
+
+    def query(
+        self, text: str, n_results: int, where: Optional[dict] = None, *, embedding: Optional[Sequence[float]] = None,
+    ) -> List[dict]:
         if n_results <= 0:
             return []
         try:
@@ -66,7 +73,9 @@ class VectorIndex:
         }
         if where:
             kwargs["where"] = where
-        if "embed_query" in type(self.embedding_function).__dict__:
+        if embedding is not None:
+            kwargs["query_embeddings"] = [[float(value) for value in embedding]]
+        elif "embed_query" in type(self.embedding_function).__dict__:
             kwargs["query_embeddings"] = [self.embedding_function.embed_query(text)]
         else:
             kwargs["query_texts"] = [text]

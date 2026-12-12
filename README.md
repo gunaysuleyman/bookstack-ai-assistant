@@ -97,6 +97,10 @@ Images on BookStack's own host may be fetched with BookStack credentials. Extern
 `GET /health` is a liveness check. `GET /ready` reports active mode, collection, embedding model, worker, and basic readiness. The service-protected `GET /api/jobs/status` reports queue state. `assistant_turns.evidence_json` keeps search, candidate, and final chunk identifiers plus routing/coverage decisions; `usage_log` stores reported token usage. These traces help diagnose why an answer was partial or refused, but they do not contain a second copy of passage text. Protect and back up the state database because it still contains questions and answers.
 
 
+### Local comparison
+
+[Local RAG pilot](docs/rag_pilot.md) covers isolated setup, paired replay, scale and rollback.
+
 ### Optional document sources
 
 The adaptive engine can index Markdown from a trusted source independently of the BookStack API. Give each source a unique server-side credential in `RAG_SOURCE_TOKENS`, a JSON object mapping a lowercase source name to a secret. The name `bookstack` is reserved. Configure adaptive search and indexing and keep the index worker running to process writes.

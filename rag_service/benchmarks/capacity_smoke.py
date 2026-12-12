@@ -8,6 +8,7 @@ This script never calls Gemini or an answer model.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import tempfile
 import time
 from dataclasses import replace
@@ -27,9 +28,12 @@ from adaptive.store import StateStore
 from adaptive.vector_index import VectorIndex
 
 
-def run(pages: int, embedder: str = "hash-bow", sections: int = 1, words_per_section: int = 10, queries: int = 20) -> dict:
-    if pages < 1 or sections < 1 or words_per_section < 1 or queries < 1:
-        raise ValueError("pages, sections, words_per_section, and queries must be positive")
+def run(
+    pages: int, embedder: str = "hash-bow", sections: int = 1, words_per_section: int = 10, queries: int = 20,
+    *, concurrency: int = 1, acl_pages: int = 0,
+) -> dict:
+    if min(pages, sections, words_per_section, queries, concurrency) < 1 or not 0 <= acl_pages <= pages:
+        raise ValueError("Positive corpus and concurrency required, with ACL size within the corpus")
     if embedder == "minilm":
         embedding = embedding_functions.DefaultEmbeddingFunction()
         model_id = "all-MiniLM-L6-v2"
@@ -75,26 +79,36 @@ def run(pages: int, embedder: str = "hash-bow", sections: int = 1, words_per_sec
     index_s = time.perf_counter() - started
     scope = AuthorizationScope(
         principal="1",
-        is_admin=True,
+        is_admin=not acl_pages,
         can_use_ai=True,
-        allowed_page_ids=None,
+        allowed_page_ids=list(range(1, acl_pages + 1)) if acl_pages else None,
         fingerprint="admin",
         acl_version="all",
         issued_at=1,
         expires_at=10**12,
     )
-    durations = []
-    hits = []
-    sampled_ids = sorted({1, pages, *(1 + (pages - 1) * index // max(1, queries - 1) for index in range(queries))})
-    for page_id in sampled_ids:
+    searchable = acl_pages or pages
+    sampled_ids = sorted({
+        1, searchable, *(1 + (searchable - 1) * index // max(1, queries - 1) for index in range(queries))
+    })
+
+    def measure(page_id):
         begin = time.perf_counter()
         result = engine.answer(f"KAPSAM-{page_id:05d}-01 process", scope, diagnostics=True)
-        durations.append(time.perf_counter() - begin)
-        hits.append(page_id in (result.get("evidence_page_ids") or []))
-    durations.sort()
-    note = "Isolated synthetic corpus and sequential queries; no Gemini, real BookStack content, or concurrent load."
+        cited = result.get("evidence_page_ids") or []
+        return time.perf_counter() - begin, page_id in cited, all(scope.allows(found) for found in cited)
+
+    with ThreadPoolExecutor(max_workers=concurrency) as executor:
+        observations = list(executor.map(measure, sampled_ids))
+    durations = sorted(row[0] for row in observations)
+    hits = [row[1] for row in observations]
+    note = "Isolated synthetic corpus with local embeddings and extractive answers."
     return {
         "pages": pages,
+        "distinct_books": min(pages, book_mod),
+        "concurrency": concurrency,
+        "acl_pages": acl_pages,
+        "scope_violations": sum(not row[2] for row in observations),
         "sections_per_page": sections,
         "words_per_section": words_per_section,
         "chunks": vectors.collection.count(),
@@ -117,5 +131,10 @@ if __name__ == "__main__":
     parser.add_argument("--sections", type=int, default=1)
     parser.add_argument("--words-per-section", type=int, default=10)
     parser.add_argument("--queries", type=int, default=20)
+    parser.add_argument("--concurrency", type=int, default=1)
+    parser.add_argument("--acl-pages", type=int, default=0)
     args = parser.parse_args()
-    print(run(args.pages, args.embedder, args.sections, args.words_per_section, args.queries))
+    print(run(
+        args.pages, args.embedder, args.sections, args.words_per_section, args.queries,
+        concurrency=args.concurrency, acl_pages=args.acl_pages,
+    ))
