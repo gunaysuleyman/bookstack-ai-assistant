@@ -206,8 +206,29 @@ FUNCTION_DECLARATIONS = [
 ]
 
 
-def gemini_tools() -> List[Dict[str, Any]]:
-    return [{"functionDeclarations": FUNCTION_DECLARATIONS}]
+def gemini_tools(*, include_current_page: bool = True) -> List[Dict[str, Any]]:
+    if include_current_page:
+        return [{"functionDeclarations": FUNCTION_DECLARATIONS}]
+    declarations = []
+    for declaration in FUNCTION_DECLARATIONS:
+        name = declaration["name"]
+        if TOOL_INTENT.get(name) in {"current_page_detail", "current_page_summary"}:
+            continue
+        if name == "route":
+            properties = dict(declaration["parameters"]["properties"])
+            properties["intent"] = {
+                **properties["intent"],
+                "enum": [intent for intent in ROUTE_INTENTS if INTENT_SCOPE[intent] == "library"],
+            }
+            properties["scope"] = {"type": "string", "enum": ["library"]}
+            declaration = {
+                **declaration,
+                "description": "Choose an available library, calculation, greeting, or clarification intent. "
+                    "Call this once. Use document for documentation questions.",
+                "parameters": {**declaration["parameters"], "properties": properties},
+            }
+        declarations.append(declaration)
+    return [{"functionDeclarations": declarations}]
 
 
 def route_record(decision: Dict[str, Any]) -> Dict[str, str]:

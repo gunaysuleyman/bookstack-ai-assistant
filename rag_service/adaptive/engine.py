@@ -153,7 +153,12 @@ class AdaptiveEngine:
 
     def _answer_with_tools(self, query, scope, current_page, history, diagnostics: bool, budget: CallBudget, plan: QueryPlan) -> dict:
         history_text = self._history_block(history, current_query=query)
+        has_current_page = self._current_page_id(current_page) is not None
         current_block = self._open_page_notice(current_page)
+        instructions = SYSTEM_PROMPT
+        if not has_current_page:
+            instructions += " No page is open. Use the library document route for documentation questions."
+        tool_declarations = gemini_tools(include_current_page=has_current_page)
         user_prompt = f"{history_text}{current_block}\nQUESTION:\n{query}"
         routing: List[dict] = []
         reroute_reason = ""
@@ -163,11 +168,11 @@ class AdaptiveEngine:
             prompt = user_prompt if not note else f"{user_prompt}\n\nROUTING NOTE:\n{note}"
             try:
                 first = self._invoke_llm(
-                    SYSTEM_PROMPT,
+                    instructions,
                     prompt,
                     "tool_select",
                     contents=[{"role": "user", "parts": [{"text": prompt}]}],
-                    tools=gemini_tools(),
+                    tools=tool_declarations,
                 )
             except BudgetExhausted:
                 return self._with_routing(
@@ -218,7 +223,17 @@ class AdaptiveEngine:
             payloads = []
             for call in calls:
                 decision = resolve_route(call.name, call.args or {}, query)
+                library_fallback = (
+                    decision["validation"] == "accepted"
+                    and decision["scope"] == "current_page"
+                    and not has_current_page
+                )
+                if library_fallback:
+                    decision = resolve_route("route", {"intent": "document"}, query)
+                    decision["reason"] = "no_current_page_library_fallback"
                 payload = self._execute_decision(decision, scope, current_page)
+                if library_fallback:
+                    payload["search_scope"] = "library"
                 if decision["validation"] == "accepted" and decision["tool"] and not payload.get("ok"):
                     decision["validation"] = "rejected"
                     decision["reason"] = str(payload.get("error") or "tool_failed")
