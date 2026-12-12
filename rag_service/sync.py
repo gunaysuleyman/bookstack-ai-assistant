@@ -199,23 +199,33 @@ class BookStackSync:
         self._require_credentials()
         url = f"{self.bookstack_url}/api/pages"
         pages: List[dict] = []
-        offset = 0
+        seen_ids = set()
+        expected_total = None
         count = 100
         try:
             with httpx.Client(timeout=30.0) as client:
                 while True:
+                    offset = len(pages)
                     res = client.get(f"{url}?count={count}&offset={offset}", headers=self._get_headers())
                     if res.status_code >= 400:
                         raise SyncError(f"BookStack page list failed with HTTP {res.status_code}")
                     data = res.json()
-                    batch = data.get("data") or []
-                    if not batch:
-                        break
+                    batch = data.get("data")
+                    total = data.get("total")
+                    if not isinstance(batch, list) or type(total) is not int or total < 0:
+                        raise SyncError("BookStack page list returned invalid pagination")
+                    if expected_total is not None and total != expected_total:
+                        raise SyncError("BookStack page list total changed during pagination")
+                    expected_total = total
+                    if offset + len(batch) > total or (not batch and offset < total):
+                        raise SyncError("BookStack page list returned an incomplete or inconsistent scan")
                     for page in batch:
-                        pages.append({"id": int(page["id"]), "updated_at": str(page.get("updated_at") or "")})
-                    offset += len(batch)
-                    total = int(data.get("total") or 0)
-                    if offset >= total:
+                        page_id = int(page["id"])
+                        if page_id in seen_ids:
+                            raise SyncError("BookStack page list returned a duplicate page ID")
+                        seen_ids.add(page_id)
+                        pages.append({"id": page_id, "updated_at": str(page.get("updated_at") or "")})
+                    if len(pages) == total:
                         break
         except SyncError:
             raise

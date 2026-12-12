@@ -269,9 +269,13 @@ class StateStore:
             current = self.conn.execute("SELECT COALESCE(MAX(generation), 0) AS gen FROM sync_jobs WHERE page_id = ?", (page_id,)).fetchone()
             state = self.conn.execute("SELECT generation FROM page_state WHERE page_id = ?", (page_id,)).fetchone()
             generation = max(int(current["gen"] if current else 0), int(state["generation"] if state else 0)) + 1
+            related_events = ("page_upsert", "page_delete") if event in {"page_upsert", "page_delete"} else (event, event)
             self.conn.execute(
-                "UPDATE sync_jobs SET status = 'superseded', updated_at = ? WHERE page_id = ? AND status = 'queued'",
-                (now, page_id),
+                """
+                UPDATE sync_jobs SET status = 'superseded', updated_at = ?
+                WHERE page_id = ? AND status = 'queued' AND event IN (?, ?)
+                """,
+                (now, page_id, *related_events),
             )
             cursor = self.conn.execute(
                 """
@@ -462,7 +466,7 @@ class StateStore:
             )
         return ids
 
-    def publish(self, page: Any, revision_id: str, content_hash: str, metadata_hash: str, generation: int, schema_version: str, model_id: str) -> Optional[List[str]]:
+    def publish(self, page: Any, revision_id: str, content_hash: str, metadata_hash: str, generation: int, schema_version: str, model_id: str, *, recovering: bool = False) -> Optional[List[str]]:
         now = time.time()
         with self.transaction():
             state = self.conn.execute("SELECT generation, status FROM page_state WHERE page_id = ?", (page.page_id,)).fetchone()
@@ -470,9 +474,23 @@ class StateStore:
                 return None
             if state and state["status"] == "tombstone" and int(state["generation"]) >= generation:
                 return None
+            if recovering:
+                if state and int(state["generation"]) >= generation:
+                    return None
+                revision = self.conn.execute(
+                    "SELECT state FROM revisions WHERE revision_id = ?", (revision_id,)
+                ).fetchone()
+                if not revision or revision["state"] != "indexed":
+                    return None
+            retired_revisions = (page.page_id, revision_id, generation)
             old_rows = self.conn.execute(
-                "SELECT chunk_id, revision_id FROM chunk_records WHERE page_id = ? AND revision_id != ?",
-                (page.page_id, revision_id),
+                """
+                SELECT chunk_id, revision_id FROM chunk_records
+                WHERE revision_id IN (
+                    SELECT revision_id FROM revisions WHERE page_id = ? AND revision_id != ? AND generation <= ?
+                )
+                """,
+                retired_revisions,
             ).fetchall()
             old_ids = [row["chunk_id"] for row in old_rows]
             if old_ids:
@@ -550,12 +568,23 @@ class StateStore:
             )
             self.conn.execute("UPDATE revisions SET state = 'published', updated_at = ? WHERE revision_id = ?", (now, revision_id))
             self.conn.execute(
-                "UPDATE revisions SET state = 'retired', updated_at = ? WHERE page_id = ? AND revision_id != ? AND state = 'published'",
-                (now, page.page_id, revision_id),
+                """
+                UPDATE revisions SET state = 'retired', updated_at = ?
+                WHERE page_id = ? AND revision_id != ? AND generation <= ?
+                  AND state IN ('prepared', 'indexed', 'published')
+                """,
+                (now, *retired_revisions),
             )
-            self.conn.execute("DELETE FROM chunks_fts WHERE page_id = ? AND revision_id != ?", (str(page.page_id), revision_id))
-            self.conn.execute("DELETE FROM chunk_records WHERE page_id = ? AND revision_id != ?", (page.page_id, revision_id))
-            self.conn.execute("DELETE FROM parent_records WHERE page_id = ? AND revision_id != ?", (page.page_id, revision_id))
+            for table in ("chunks_fts", "chunk_records", "parent_records"):
+                self.conn.execute(
+                    f"""
+                    DELETE FROM {table} WHERE revision_id IN (
+                        SELECT revision_id FROM revisions
+                        WHERE page_id = ? AND revision_id != ? AND generation <= ?
+                    )
+                    """,
+                    retired_revisions,
+                )
         return old_ids
 
     def update_metadata_only(self, page: Any, metadata_hash: str, generation: int) -> bool:
@@ -647,7 +676,12 @@ class StateStore:
         self.conn.executemany("DELETE FROM vector_gc WHERE chunk_id = ?", [(item,) for item in ids])
 
     def incomplete_revisions(self) -> List[sqlite3.Row]:
-        return self.conn.execute("SELECT * FROM revisions WHERE state IN ('prepared', 'indexed')").fetchall()
+        return self.conn.execute(
+            """
+            SELECT * FROM revisions WHERE state IN ('prepared', 'indexed')
+            ORDER BY generation DESC, updated_at DESC, revision_id
+            """
+        ).fetchall()
 
     def lexical_search(self, match: str, limit: int, page_ids: Optional[Sequence[int]] = None) -> List[sqlite3.Row]:
         if not match or limit <= 0:

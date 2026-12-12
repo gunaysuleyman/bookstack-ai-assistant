@@ -70,10 +70,7 @@ class VectorIndex:
             kwargs["query_embeddings"] = [self.embedding_function.embed_query(text)]
         else:
             kwargs["query_texts"] = [text]
-        try:
-            result = self.collection.query(**kwargs)
-        except Exception:
-            return []
+        result = self.collection.query(**kwargs)
         docs = (result.get("documents") or [[]])[0]
         metas = (result.get("metadatas") or [[]])[0]
         distances = (result.get("distances") or [[]])[0]

@@ -66,10 +66,24 @@ CONVERSATION_PROMPT = (
 )
 
 
+def _looks_turkish(query: str) -> bool:
+    return bool(re.search(r"[çğıöşü]|\b(nasıl|kim|nerede|hangi|maaş)\b", query.lower()))
+
+
 def _missing_answer(query: str) -> str:
-    return "Bu soru için erişebildiğiniz belgelerde yeterli bilgi bulamadım." if re.search(
-        r"[çğıöşü]|\b(nasıl|kim|nerede|hangi|maaş)\b", query.lower()
-    ) else "I could not find enough documentation you can access for this question."
+    return (
+        "Bu soru için erişebildiğiniz belgelerde yeterli bilgi bulamadım."
+        if _looks_turkish(query)
+        else "I could not find enough documentation you can access for this question."
+    )
+
+
+def _search_unavailable(query: str) -> str:
+    return (
+        "Aramayı şu anda tamamlayamadım. Lütfen tekrar deneyin."
+        if _looks_turkish(query)
+        else "I couldn't complete the search right now. Please try again."
+    )
 
 
 class AdaptiveEngine:
@@ -156,11 +170,16 @@ class AdaptiveEngine:
                     tools=gemini_tools(),
                 )
             except BudgetExhausted:
-                return self._with_routing(self._finish("", [], "budget", attempt, plan, [], 0, diagnostics), trace, routing, reroute_reason)
+                return self._with_routing(
+                    self._finish(_search_unavailable(query), [], "budget", attempt, plan, [], 0, diagnostics),
+                    trace,
+                    routing,
+                    reroute_reason,
+                )
             except Exception:
                 logger.warning("Tool selection failed")
                 return self._with_routing(
-                    self._finish("", [], "model_error", attempt, plan, [], 0, diagnostics),
+                    self._finish(_search_unavailable(query), [], "model_error", attempt, plan, [], 0, diagnostics),
                     trace,
                     routing,
                     reroute_reason,

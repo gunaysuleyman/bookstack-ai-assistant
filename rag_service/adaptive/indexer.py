@@ -167,6 +167,7 @@ class Indexer:
                     int(revision["generation"]),
                     self.settings.chunk_schema_version,
                     self.settings.embedding_model_id,
+                    recovering=True,
                 )
                 if old_ids is None:
                     ids = self.store.discard_revision(revision_id)

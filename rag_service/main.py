@@ -352,6 +352,8 @@ def _record_shadow(query: str, scope: AuthorizationScope, legacy_result: dict) -
 @app.post("/api/sync")
 def trigger_sync(x_rag_token: Optional[str] = Header(None)):
     _require_service(x_rag_token)
+    if settings.mode == "on" and not settings.adaptive_indexing:
+        raise HTTPException(status_code=409, detail="Synchronization requires adaptive indexing while adaptive answering is enabled.")
     job_id = state_store.enqueue(0, "full_reconcile", {})
     return {"message": "Reconciliation queued.", "job_id": job_id}
 
