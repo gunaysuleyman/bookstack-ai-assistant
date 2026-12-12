@@ -13,6 +13,7 @@ from adaptive.store import StateStore
 from adaptive.tokenizer import estimate_tokens
 from adaptive.tools import (
     EVIDENCE_JUDGE_INSTRUCTION,
+    LIBRARY_EVIDENCE_JUDGE_GUIDANCE,
     MAX_TOOL_CALLS,
     SEARCH_TOOL_NAMES,
     ToolRegistry,
@@ -160,6 +161,14 @@ class AdaptiveEngine:
         instructions = SYSTEM_PROMPT
         if not has_current_page:
             instructions += " No page is open. Use the library document route for documentation questions."
+        if self.settings.multi_query:
+            instructions += (
+                " For the document route, always set query to concise documentation search terms. "
+                "For multilingual questions, use English equivalents for technical terms when the guides are likely "
+                "written in English. Keep the document name and exact project or product identifiers. "
+                "Preserve the subject, requested operation, visual type and phase, including words meaning after or before. "
+                "Leave out question framing and requested answer counts."
+            )
         tool_declarations = gemini_tools(include_current_page=has_current_page)
         user_prompt = f"{history_text}{current_block}\nQUESTION:\n{query}"
         routing: List[dict] = []
@@ -346,7 +355,12 @@ class AdaptiveEngine:
         metadata = {}
         if decision["tool"] == "document_search" and (self.settings.multi_query or self.settings.reranker_enabled):
             metadata["original_query"] = original_query
+        if decision["tool"] == "document_search" and self.settings.multi_query:
+            metadata["judge_candidates"] = self._judge_candidate_limit()
         return self.tools.execute(decision["tool"], decision["args"], scope, current_page=current_page, **metadata)
+
+    def _judge_candidate_limit(self) -> int:
+        return min(16, 2 * self.settings.max_tool_result_passages, self.settings.max_candidates)
 
     def _route_outcome(self, query: str, decisions: List[dict], payloads: List[dict], scope, current_page=None, history_text: str = "") -> dict:
         trace = self._blank_trace()
@@ -383,11 +397,15 @@ class AdaptiveEngine:
                 and self._calls_left(2)
             ):
                 search_tool = searches[0]["name"]
+                search_options = {}
+                if search_tool == "document_search" and self.settings.multi_query:
+                    search_options["judge_candidates"] = self._judge_candidate_limit()
                 followup = self.tools.execute(
                     search_tool,
                     {"query": followup_query, "limit": self.settings.max_tool_result_passages},
                     scope,
                     current_page=current_page,
+                    **search_options,
                 )
                 if followup.get("ok") and followup.get("passages"):
                     followup_step = {"name": search_tool, "payload": followup}
@@ -395,7 +413,10 @@ class AdaptiveEngine:
                         (list(step["payload"].get("passages") or []), step["payload"].get("evidence_gaps"), step["payload"].get("separate_pages"))
                         for step in searches
                     ]
-                    for step, passages in zip(searches, original_passages):
+                    for step, passages, (previous, _, _) in zip(searches, original_passages, kept):
+                        if search_options:
+                            previous_ids = {item["chunk_id"] for item in previous}
+                            passages = previous + [item for item in passages if item["chunk_id"] not in previous_ids]
                         step["payload"]["passages"] = passages
                         step["payload"].pop("evidence_gaps", None)
                         step["payload"].pop("separate_pages", None)
@@ -448,7 +469,11 @@ class AdaptiveEngine:
         self, query: str, searches: List[dict], payloads: List[dict], scope, history_text: str = "",
         *, retry_invalid: bool = True,
     ) -> dict:
-        candidates = collect_evidence_candidates(self.tools, searches, scope)
+        library_search = self.settings.multi_query and any(step["name"] == "document_search" for step in searches)
+        candidates = collect_evidence_candidates(
+            self.tools, searches, scope, limit=self._judge_candidate_limit() if library_search else 8,
+            balance_searches=library_search,
+        )
         judgment = None
         if candidates:
             prompt = evidence_judge_prompt(
@@ -461,18 +486,25 @@ class AdaptiveEngine:
                     for step in searches
                     for search_query in step["payload"].get("queries", [str(step["payload"].get("query") or "")])
                 ],
-                include_metadata=self.settings.hierarchy_search,
+                include_metadata=self.settings.hierarchy_search or library_search,
             )
             allowed_ids = {item["chunk_id"] for item in candidates}
             for attempt in range(2 if retry_invalid else 1):
                 if not self._calls_left(2):
                     break
-                instruction = EVIDENCE_JUDGE_INSTRUCTION
+                followup_language = (
+                    "in the documentation's likely language" if library_search else "in the question's language"
+                )
+                instruction = EVIDENCE_JUDGE_INSTRUCTION.format(followup_language=followup_language)
+                if library_search:
+                    instruction += LIBRARY_EVIDENCE_JUDGE_GUIDANCE
                 if attempt:
                     instruction += " The previous result could not be parsed. Return the requested JSON object only."
                 try:
                     judged = self._invoke_llm(instruction, prompt, "evidence_judge")
-                    judgment = parse_evidence_judgment(getattr(judged, "text", "") or "", allowed_ids)
+                    judgment = parse_evidence_judgment(
+                        getattr(judged, "text", "") or "", allowed_ids, require_partial_support=library_search,
+                    )
                 except BudgetExhausted:
                     break
                 except Exception:
@@ -530,6 +562,19 @@ class AdaptiveEngine:
         stop_reason = "missing"
         answer_text = ""
         answer_instruction = SYSTEM_PROMPT
+        library_answer = self.settings.multi_query and any(
+            item["tool"] == "document_search" and item["validation"] == "accepted"
+            for item in routing[-len(calls):]
+        )
+        if library_answer and selected and trace.get("judgment_valid"):
+            answer_instruction += (
+                " Inspect the original question and the selected passage text before answering. "
+                "For a procedure, match the exact stage and objects in the question. "
+                "For each requested action, verify that a passage explicitly states that action at that stage. "
+                "Preserve exact verbs and named objects, translating them faithfully when needed. "
+                "Do not replace a missing action with a nearby setup, review, handoff, or related action. "
+                "For lists and labels, check the exact requested category and use the wording from the evidence."
+            )
         partial_summary = any(payload.get("partial") for payload in payloads)
         if partial_summary:
             answer_instruction += (
