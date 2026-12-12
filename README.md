@@ -96,6 +96,16 @@ Images on BookStack's own host may be fetched with BookStack credentials. Extern
 
 `GET /health` is a liveness check. `GET /ready` reports active mode, collection, embedding model, worker, and basic readiness. The service-protected `GET /api/jobs/status` reports queue state. `assistant_turns.evidence_json` keeps search, candidate, and final chunk identifiers plus routing/coverage decisions; `usage_log` stores reported token usage. These traces help diagnose why an answer was partial or refused, but they do not contain a second copy of passage text. Protect and back up the state database because it still contains questions and answers.
 
+
+### Optional document sources
+
+The adaptive engine can index Markdown from a trusted source independently of the BookStack API. Give each source a unique server-side credential in `RAG_SOURCE_TOKENS`, a JSON object mapping a lowercase source name to a secret. The name `bookstack` is reserved. Configure adaptive search and indexing and keep the index worker running to process writes.
+
+- Use `PUT /api/sources/{source}/documents/{document_id}` with `title`, `markdown`, and optional `url` and `updated_at` fields. Document IDs are stable strings within their source. Use `DELETE` on the same path to remove a document. Both mutations return a queue job ID.
+- Use `POST /api/sources/{source}/scope` with `user_id` and an explicit `document_ids` array. The source server determines this list from the authenticated user's permissions. It receives a short-lived `scope_ref` for `POST /api/ai-search`. Send an optional `current_page.document_id` for a source-scoped request. Source citations carry `source` and `document_id`.
+- Use the source's `X-RAG-Source-Token` for those source endpoints. Keep it on the trusted server. Scope references are bound to one source. BookStack's existing credentials, administrator searches and full reconciliation stay within BookStack.
+
+
 ## Development and evaluation
 
 Install the Python requirements and run the isolated suite from `rag_service`:

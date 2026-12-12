@@ -29,7 +29,7 @@ from adaptive.vector_index import VectorIndex
 logger = logging.getLogger("AdaptiveEngine")
 
 _WORD = re.compile(r"\w+", re.UNICODE)
-_PAGE_CITATION = re.compile(r"(?:page_id=|page:)(\d+)")
+_PAGE_CITATION = re.compile(r"(?:page_id=|page:)(-?\d+)")
 _EMAIL = re.compile(r"[\w.+-]+@[\w.-]+\.\w+")
 
 
@@ -903,7 +903,13 @@ class AdaptiveEngine:
             if candidate.page_id in seen or not scope.allows(candidate.page_id):
                 continue
             seen.add(candidate.page_id)
-            sources.append({"page_id": candidate.page_id, "title": candidate.title, "url": candidate.url})
+            source = {"page_id": candidate.page_id, "title": candidate.title, "url": candidate.url}
+            if candidate.page_id < 0:
+                identity = self.store.source_document(candidate.page_id)
+                if identity is None:
+                    continue
+                source.update(identity)
+            sources.append(source)
         return sources
 
     def _extractive(self, selected) -> str:

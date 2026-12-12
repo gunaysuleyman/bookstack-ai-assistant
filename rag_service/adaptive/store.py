@@ -85,6 +85,12 @@ class StateStore:
     def _init(self) -> None:
         self.conn.executescript(
             """
+            CREATE TABLE IF NOT EXISTS source_keys (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source TEXT NOT NULL,
+                external_id TEXT NOT NULL,
+                UNIQUE (source, external_id)
+            );
             CREATE TABLE IF NOT EXISTS scopes (
                 scope_ref TEXT PRIMARY KEY,
                 payload_json TEXT NOT NULL,
@@ -395,9 +401,34 @@ class StateStore:
         ).fetchall()
         return {int(row["page_id"]): str(row["active_revision"]) for row in rows}
 
-    def list_page_ids(self) -> List[int]:
-        rows = self.conn.execute("SELECT page_id FROM page_state WHERE status != 'tombstone'").fetchall()
+    def list_page_ids(self, *, bookstack_only: bool = False) -> List[int]:
+        source_filter = " AND page_id > 0" if bookstack_only else ""
+        rows = self.conn.execute(
+            "SELECT page_id FROM page_state WHERE status != 'tombstone'" + source_filter
+        ).fetchall()
         return [int(row["page_id"]) for row in rows]
+
+    def allocate_source_id(self, source: str, external_id: str) -> int:
+        with self.transaction():
+            existing = self.source_page_id(source, external_id)
+            if existing is not None:
+                return existing
+            row = self.conn.execute(
+                "INSERT INTO source_keys(source, external_id) VALUES (?, ?)", (source, external_id)
+            )
+            return -int(row.lastrowid)
+
+    def source_page_id(self, source: str, external_id: str) -> Optional[int]:
+        row = self.conn.execute(
+            "SELECT id FROM source_keys WHERE source = ? AND external_id = ?", (source, external_id)
+        ).fetchone()
+        return -int(row["id"]) if row else None
+
+    def source_document(self, page_id: int) -> Optional[dict]:
+        row = self.conn.execute(
+            "SELECT source, external_id FROM source_keys WHERE id = ? AND external_id != ''", (-page_id,)
+        ).fetchone()
+        return {"source": row["source"], "document_id": row["external_id"]} if row else None
 
     def stage_revision(
         self,
@@ -683,13 +714,13 @@ class StateStore:
             """
         ).fetchall()
 
-    def lexical_search(self, match: str, limit: int, page_ids: Optional[Sequence[int]] = None) -> List[sqlite3.Row]:
+    def lexical_search(self, match: str, limit: int, page_ids: Optional[Sequence[int]] = None, *, bookstack_only: bool = False) -> List[sqlite3.Row]:
         if not match or limit <= 0:
             return []
         if page_ids is not None and len(page_ids) == 0:
             return []
         if page_ids is None:
-            return self._lexical_query(match, limit, None)
+            return self._lexical_query(match, limit, None, bookstack_only=bookstack_only)
         found: List[sqlite3.Row] = []
         ids = list(page_ids)
         for start in range(0, len(ids), 200):
@@ -706,8 +737,8 @@ class StateStore:
                 break
         return chosen
 
-    def _lexical_query(self, match: str, limit: int, page_ids: Optional[Sequence[int]]) -> List[sqlite3.Row]:
-        acl_sql = ""
+    def _lexical_query(self, match: str, limit: int, page_ids: Optional[Sequence[int]], *, bookstack_only: bool = False) -> List[sqlite3.Row]:
+        acl_sql = " AND p.page_id > 0" if bookstack_only else ""
         params: List[Any] = [match]
         if page_ids is not None:
             placeholders = ",".join("?" for _ in page_ids)

@@ -1,10 +1,8 @@
 from typing import Callable, Optional, Sequence
 
-from adaptive.contracts import PageDocument, SyncJob
+from adaptive.contracts import PageDocument, SyncError, SyncJob
 from adaptive.indexer import Indexer, plan_reconciliation
 from adaptive.store import StateStore
-from sync import SyncError
-
 
 PageLoader = Callable[[int], Optional[PageDocument]]
 
@@ -64,10 +62,12 @@ def apply_reconcile(
     loader: PageLoader,
     list_remote: Callable[[], Sequence[dict]],
     legacy=None,
+    *,
+    local_page_ids: Optional[Sequence[int]] = None,
 ) -> dict:
     """Compare remote stubs with the adaptive index. A failed read does not delete local pages."""
     remote = list(list_remote())
-    local_ids = store.list_page_ids()
+    local_ids = set(store.list_page_ids() if local_page_ids is None else local_page_ids)
     remote_pages = []
     for stub in remote:
         page_id = int(stub["id"])

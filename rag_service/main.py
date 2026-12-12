@@ -3,11 +3,12 @@ import hmac
 import json
 import logging
 import os
+import re
 import time
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException, Path, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
@@ -18,7 +19,8 @@ from adaptive.contracts import AuthorizationScope
 from adaptive.embeddings import build_embedding
 from adaptive.engine import AdaptiveEngine
 from adaptive.indexer import Indexer
-from adaptive.jobs import apply_page_job, apply_reconcile
+from adaptive.jobs import apply_page_job
+from adaptive.sources import DocumentId, SourceAdapter, SourceDocument, SourceGrant
 from adaptive.store import StateStore
 from adaptive.vector_index import VectorIndex
 from adaptive.worker import IndexWorker
@@ -107,13 +109,42 @@ class ScopeRegistration(BaseModel):
     is_admin: bool
     can_use_ai: bool
     roles: List[str] = Field(default_factory=list)
-    allowed_page_ids: Optional[List[int]] = None
+    allowed_page_ids: Optional[List[Annotated[int, Field(strict=True, gt=0, le=2**63 - 1)]]] = None
     ts: int
 
 
 def _require_service(token: Optional[str]) -> None:
     if not service_token_ok(token, settings.service_secret):
         raise HTTPException(status_code=401, detail="Invalid or missing service token")
+
+
+def _source_adapter(source: str, presented: Optional[str]) -> SourceAdapter:
+    try:
+        configured = json.loads(os.getenv("RAG_SOURCE_TOKENS") or "{}")
+    except ValueError as exc:
+        raise HTTPException(status_code=503, detail="Invalid source token configuration") from exc
+    if not isinstance(configured, dict) or any(
+        not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,62}", name)
+        or name == "bookstack" or not isinstance(token, str) or not token
+        or token in {settings.service_secret, settings.webhook_secret}
+        for name, token in configured.items()
+    ) or len(set(configured.values())) != len(configured):
+        raise HTTPException(status_code=503, detail="Invalid source token configuration")
+    if not service_token_ok(presented, configured.get(source, "")):
+        raise HTTPException(status_code=401, detail="Invalid or missing source token")
+    return SourceAdapter(state_store, source)
+
+
+def _require_source_indexing() -> None:
+    if settings.mode != "on" or not settings.adaptive_indexing or adaptive_indexer is None:
+        raise HTTPException(status_code=409, detail="Source writes require adaptive search and indexing")
+
+
+def _bookstack_scope(scope: AuthorizationScope) -> AuthorizationScope:
+    ids = scope.allowed_page_ids
+    if ids is not None and any(page_id <= 0 for page_id in ids):
+        raise AuthFailure(403, "Invalid BookStack page scope")
+    return scope.model_copy(update={"source_namespace": "bookstack"})
 
 
 def resolve_scope(user_token: Optional[Dict[str, Any]]) -> AuthorizationScope:
@@ -126,13 +157,41 @@ def resolve_scope(user_token: Optional[Dict[str, Any]]) -> AuthorizationScope:
             raise AuthFailure(403, "Security token expired")
         if not scope.can_use_ai:
             raise AuthFailure(403, "AI Assistant is not enabled for your user role.")
-        return scope
-    return verify_signed_payload(
+        if scope.source_namespace not in (None, "bookstack"):
+            if settings.mode != "on" or adaptive_engine is None:
+                raise AuthFailure(403, "Source scopes require adaptive search")
+            return scope
+        return _bookstack_scope(scope)
+    return _bookstack_scope(verify_signed_payload(
         user_token,
         settings.service_secret,
         settings.token_ttl_seconds,
         skew_seconds=settings.clock_skew_seconds,
-    )
+    ))
+
+
+def _current_page_for_request(current_page: Optional[dict], scope: AuthorizationScope) -> Optional[dict]:
+    if not current_page:
+        return None
+    if scope.source_namespace == "bookstack":
+        value = current_page.get("page_id")
+        if isinstance(value, bool) or not isinstance(value, (int, str)) or not str(value).isascii() or not str(value).isdecimal():
+            return None
+        try:
+            page_id = int(value)
+        except ValueError:
+            return None
+        return current_page if 1 <= page_id <= 2**63 - 1 else None
+    document_id = current_page.get("document_id")
+    if not isinstance(document_id, str) or not scope.source_namespace:
+        return None
+    page_id = state_store.source_page_id(scope.source_namespace, document_id)
+    if not scope.allows(page_id):
+        return None
+    page = state_store.get_page_state(page_id)
+    if page is None or page["status"] != "published":
+        return None
+    return {"page_id": page_id, "title": page["title"], "url": page["url"], "is_page": True}
 
 
 def _context_usage(payload: SearchQuery, history_dicts: List[dict], answer: str, extra: Optional[dict] = None) -> dict:
@@ -174,12 +233,19 @@ def _public_result(result: dict, payload: SearchQuery, history_dicts: List[dict]
 
 
 def _handle_job(job) -> None:
+    if job.page_id < 0:
+        if not settings.adaptive_indexing or adaptive_indexer is None:
+            raise RuntimeError("Source jobs require adaptive indexing")
+        if job.event not in {"page_upsert", "page_delete"} or state_store.source_document(job.page_id) is None:
+            raise RuntimeError("Invalid source job")
+        apply_page_job(job, adaptive_indexer, lambda _: None)
+        return
     if settings.adaptive_indexing and adaptive_indexer is not None and job.event in {"page_upsert", "page_delete", "full_reconcile", "book_refresh"}:
         if job.event in {"page_upsert", "page_delete"}:
             apply_page_job(job, adaptive_indexer, sync_engine.load_page, legacy=sync_engine)
             return
         if job.event == "full_reconcile":
-            apply_reconcile(state_store, adaptive_indexer, sync_engine.load_page, sync_engine.list_page_stubs, legacy=sync_engine)
+            sync_engine.reconcile(state_store, adaptive_indexer)
             return
         book_id = job.payload.get("book_id")
         if book_id:
@@ -253,8 +319,48 @@ def job_status(x_rag_token: Optional[str] = Header(None)):
 @app.post("/api/scope")
 def register_scope(body: ScopeRegistration, x_rag_token: Optional[str] = Header(None)):
     _require_service(x_rag_token)
-    payload = body.model_dump()
-    scope = scope_from_payload(payload, settings.token_ttl_seconds)
+    try:
+        scope = _bookstack_scope(scope_from_payload(body.model_dump(), settings.token_ttl_seconds))
+    except AuthFailure as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return _save_scope(scope)
+
+
+@app.put("/api/sources/{source}/documents/{document_id}", status_code=202)
+def upsert_source_document(
+    source: str, document_id: Annotated[DocumentId, Path()], body: SourceDocument,
+    x_rag_source_token: Optional[str] = Header(None),
+):
+    adapter = _source_adapter(source, x_rag_source_token)
+    _require_source_indexing()
+    return {"job_id": adapter.queue_upsert(document_id, body)}
+
+
+@app.delete("/api/sources/{source}/documents/{document_id}", status_code=202)
+def delete_source_document(
+    source: str, document_id: Annotated[DocumentId, Path()], x_rag_source_token: Optional[str] = Header(None),
+):
+    adapter = _source_adapter(source, x_rag_source_token)
+    _require_source_indexing()
+    job_id = adapter.queue_delete(document_id)
+    if job_id is None:
+        raise HTTPException(status_code=404, detail="Unknown source document")
+    return {"job_id": job_id}
+
+
+@app.post("/api/sources/{source}/scope")
+def register_source_scope(source: str, body: SourceGrant, x_rag_source_token: Optional[str] = Header(None)):
+    adapter = _source_adapter(source, x_rag_source_token)
+    if settings.mode != "on" or adaptive_engine is None:
+        raise HTTPException(status_code=409, detail="Source scopes require adaptive search")
+    try:
+        scope = adapter.scope(body, int(time.time()), settings.token_ttl_seconds)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Unknown source document") from exc
+    return _save_scope(scope)
+
+
+def _save_scope(scope: AuthorizationScope):
     scope_ref = hashlib.sha256(os.urandom(32)).hexdigest()
     state_store.save_scope(scope_ref, scope)
     return {"scope_ref": scope_ref, "expires_at": scope.expires_at}
@@ -267,6 +373,7 @@ def ai_search(payload: SearchQuery, x_rag_token: Optional[str] = Header(None)):
     except AuthFailure as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     allowed = None if scope.allows_all() else list(scope.allowed_page_ids or [])
+    current_page = _current_page_for_request(payload.current_page, scope)
     history_dicts = [{"role": item.role, "content": item.content} for item in payload.history] if payload.history else []
     diagnostics = service_token_ok(x_rag_token, settings.service_secret)
     with collect_turn_usages() as usages:
@@ -274,7 +381,7 @@ def ai_search(payload: SearchQuery, x_rag_token: Optional[str] = Header(None)):
             result = adaptive_engine.answer(
                 payload.query,
                 scope,
-                current_page=payload.current_page,
+                current_page=current_page,
                 history=history_dicts,
                 diagnostics=diagnostics,
             )
@@ -282,7 +389,7 @@ def ai_search(payload: SearchQuery, x_rag_token: Optional[str] = Header(None)):
             result = rag_engine.search_and_answer(
                 query=payload.query,
                 top_k=settings.legacy_result_limit,
-                current_page=payload.current_page,
+                current_page=current_page,
                 allowed_page_ids=allowed,
                 history=history_dicts,
             )
@@ -376,6 +483,10 @@ async def handle_webhook(request: Request, x_webhook_token: Optional[str] = Head
     event = data.get("event")
     related = data.get("related_item") or {}
     page_id = related.get("id")
+    if event in {"page_create", "page_update", "page_delete", "book_update"} and (
+        type(page_id) is not int or not 1 <= page_id <= 2**63 - 1
+    ):
+        raise HTTPException(status_code=400, detail="Invalid BookStack item ID")
     if event in {"page_create", "page_update"} and page_id:
         job_id = state_store.enqueue(int(page_id), "page_upsert", {"page_id": int(page_id)})
         return {"status": "accepted", "job_id": job_id}

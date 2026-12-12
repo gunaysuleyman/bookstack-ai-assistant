@@ -44,7 +44,7 @@ def _parse_page_ids(value: Any, is_admin: bool) -> Optional[list]:
         raise AuthFailure(403, "Invalid page scope")
     parsed = []
     for item in value:
-        if isinstance(item, bool) or not isinstance(item, int):
+        if isinstance(item, bool) or not isinstance(item, int) or not 1 <= item <= 2**63 - 1:
             raise AuthFailure(403, "Invalid page scope")
         parsed.append(int(item))
     return parsed

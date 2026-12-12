@@ -17,11 +17,12 @@ class AuthorizationScope(BaseModel):
     issued_at: int
     expires_at: int
     roles: List[str] = Field(default_factory=list)
+    source_namespace: Optional[str] = None
 
     def allows(self, page_id: Optional[int]) -> bool:
         if page_id is None:
             return False
-        if not self.can_use_ai:
+        if not self.can_use_ai or (self.source_namespace == "bookstack" and page_id <= 0):
             return False
         if self.allowed_page_ids is None:
             return bool(self.is_admin)
@@ -115,6 +116,10 @@ class SyncJob(BaseModel):
     attempts: int = 0
     payload: Dict[str, Any] = Field(default_factory=dict)
     last_error: str = ""
+
+
+class SyncError(Exception):
+    """The source read failed and must not be treated as a successful sync."""
 
 
 ScopeResolver = Callable[[Optional[Dict[str, Any]]], AuthorizationScope]

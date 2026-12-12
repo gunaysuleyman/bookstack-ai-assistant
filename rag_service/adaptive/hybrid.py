@@ -52,11 +52,11 @@ class HybridSearcher:
         active_map = active if active is not None else self.store.active_revision_map()
         allowed = None if scope.allows_all() else set(scope.allowed_page_ids or [])
         try:
-            vector_ids = self._vector_ranks(query, allowed, limit)
+            vector_ids = self._vector_ranks(query, allowed, limit, bookstack_only=scope.source_namespace == "bookstack")
         except Exception:
             logger.warning("Vector search unavailable; using lexical search")
             vector_ids = []
-        lexical_ids = self._lexical_ranks(query, allowed, active_map, limit)
+        lexical_ids = self._lexical_ranks(query, allowed, active_map, limit, bookstack_only=scope.source_namespace == "bookstack")
         fused = reciprocal_rank_fusion([vector_ids, lexical_ids])
         if not fused:
             return []
@@ -73,7 +73,7 @@ class HybridSearcher:
             revision_id = str(row["revision_id"])
             if active_map.get(page_id) != revision_id:
                 continue
-            if allowed is not None and page_id not in allowed:
+            if (allowed is not None and page_id not in allowed) or (scope.source_namespace == "bookstack" and page_id <= 0):
                 continue
             state = self.store.get_page_state(page_id)
             candidates.append(
@@ -96,10 +96,10 @@ class HybridSearcher:
                 break
         return candidates
 
-    def _vector_ranks(self, query: str, allowed: Optional[set], limit: int) -> List[str]:
+    def _vector_ranks(self, query: str, allowed: Optional[set], limit: int, *, bookstack_only: bool = False) -> List[str]:
         fetch = max(limit, 1)
         if allowed is None:
-            rows = self.vectors.query(query, fetch)
+            rows = self.vectors.query(query, fetch, where={"page_id": {"$gt": 0}}) if bookstack_only else self.vectors.query(query, fetch)
             return [row["chunk_id"] for row in rows]
         ids: List[str] = []
         ranked = []
@@ -117,9 +117,12 @@ class HybridSearcher:
                 break
         return ids
 
-    def _lexical_ranks(self, query: str, allowed: Optional[set], active_map: Dict[int, str], limit: int) -> List[str]:
+    def _lexical_ranks(self, query: str, allowed: Optional[set], active_map: Dict[int, str], limit: int, *, bookstack_only: bool = False) -> List[str]:
         page_ids = None if allowed is None else list(allowed)
-        rows = self.store.lexical_search(fts_match(query), limit, page_ids=page_ids)
+        if bookstack_only and page_ids is None:
+            rows = self.store.lexical_search(fts_match(query), limit, bookstack_only=True)
+        else:
+            rows = self.store.lexical_search(fts_match(query), limit, page_ids=page_ids)
         ids = []
         for row in rows:
             try:

@@ -351,6 +351,8 @@ class ToolRegistry:
         if not scope.can_use_ai:
             return {"ok": False, "error": "forbidden"}
         allowed = allowed_page_ids(scope)
+        if allowed is None and scope.source_namespace == "bookstack" and name in {"catalog_counts", "catalog_list_books"}:
+            allowed = self.store.list_page_ids(bookstack_only=True)
         try:
             if name == "summarize_current_page":
                 return self._summarize_current_page(scope, current_page)

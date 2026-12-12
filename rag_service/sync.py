@@ -2,17 +2,13 @@ import os
 import logging
 import httpx
 from typing import Dict, Any, List, Optional
-from adaptive.contracts import PageDocument
+from adaptive.contracts import PageDocument, SyncError
 from html_cleaner import HTMLCleaner
 from rag_engine import RAGEngine
 from image_processor import ImageProcessor
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("BookStackSync")
-
-class SyncError(Exception):
-    """BookStack read or credential failure. Callers must retry; this is not a successful sync."""
-
 
 class BookStackSync:
     def __init__(self, rag_engine: RAGEngine):
@@ -194,6 +190,14 @@ class BookStackSync:
             f"Chapter: '{page.chapter_name}'"
         )
 
+    def reconcile(self, store, indexer) -> dict:
+        from adaptive.jobs import apply_reconcile
+
+        return apply_reconcile(
+            store, indexer, self.load_page, self.list_page_stubs, legacy=self,
+            local_page_ids=store.list_page_ids(bookstack_only=True),
+        )
+
     def list_page_stubs(self) -> List[dict]:
         """List id and updated_at for every page. HTTP and network failures raise SyncError."""
         self._require_credentials()
@@ -221,6 +225,8 @@ class BookStackSync:
                         raise SyncError("BookStack page list returned an incomplete or inconsistent scan")
                     for page in batch:
                         page_id = int(page["id"])
+                        if not 1 <= page_id <= 2**63 - 1:
+                            raise SyncError("BookStack page list returned an invalid page ID")
                         if page_id in seen_ids:
                             raise SyncError("BookStack page list returned a duplicate page ID")
                         seen_ids.add(page_id)
