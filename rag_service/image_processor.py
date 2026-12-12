@@ -73,7 +73,7 @@ class ImageProcessor:
         """Translates external or relative URLs to internal Docker network URL."""
         if not url:
             return ""
-        if url.startswith(self.bookstack_external_url):
+        if url == self.bookstack_external_url or url.startswith(self.bookstack_external_url + "/"):
             return url.replace(self.bookstack_external_url, self.bookstack_internal_url, 1)
         if url.startswith("/"):
             return f"{self.bookstack_internal_url}{url}"
@@ -83,7 +83,7 @@ class ImageProcessor:
         """Translates internal or relative URLs to external public URL."""
         if not url:
             return ""
-        if url.startswith(self.bookstack_internal_url):
+        if url == self.bookstack_internal_url or url.startswith(self.bookstack_internal_url + "/"):
             return url.replace(self.bookstack_internal_url, self.bookstack_external_url, 1)
         if url.startswith("/"):
             return f"{self.bookstack_external_url}{url}"
@@ -204,13 +204,17 @@ class ImageProcessor:
         logger.error("All Gemini Vision models failed: %s", redact_secrets(str(last_err), [self.gemini_key]))
         return ""
 
-    def _bookstack_hosts(self) -> set:
-        hosts = set()
-        for base in (self.bookstack_internal_url, self.bookstack_external_url):
-            host = urlparse(base).hostname
-            if host:
-                hosts.add(host.lower())
-        return hosts
+    @staticmethod
+    def _http_origin(url: str) -> Optional[Tuple[str, str, int]]:
+        try:
+            parsed = urlparse(url)
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+                return None
+            default_port = 443 if parsed.scheme == "https" else 80
+            port = parsed.port
+            return parsed.scheme, parsed.hostname.lower(), default_port if port is None else port
+        except ValueError:
+            return None
 
     def trusted_image_hosts(self) -> set:
         raw = os.getenv("IMAGE_TRUSTED_HOSTS", "")
@@ -221,12 +225,14 @@ class ImageProcessor:
         return bool(host and host.lower() in self.trusted_image_hosts())
 
     def is_bookstack_url(self, url: str) -> bool:
-        if not url:
+        if not url or "\\" in url or url.startswith("//"):
             return False
         if url.startswith("/"):
             return True
-        host = urlparse(url).hostname
-        return bool(host and host.lower() in self._bookstack_hosts())
+        origin = self._http_origin(url)
+        return origin is not None and origin in {
+            self._http_origin(self.bookstack_internal_url), self._http_origin(self.bookstack_external_url),
+        }
 
     def fetch_image_bytes(
         self,
