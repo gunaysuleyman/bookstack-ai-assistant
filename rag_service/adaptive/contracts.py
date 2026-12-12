@@ -88,10 +88,18 @@ class ContextPackage(BaseModel):
     history_tokens: int = 0
 
 
+class VisualPassage(BaseModel):
+    ordinal: int = Field(ge=1)
+    label: str = Field(max_length=250)
+    description: str = Field(min_length=1, max_length=25_000)
+
+
 class PageDocument(BaseModel):
     page_id: int
     name: str
     markdown: str
+    text_markdown: Optional[str] = None
+    visuals: List[VisualPassage] = Field(default_factory=list)
     book_id: int = 0
     book_name: str = "General Library"
     chapter_id: int = 0

@@ -61,12 +61,14 @@ class Settings:
     catalog_book_page_size: int
     hierarchy_search: bool = False
     multi_query: bool = False
+    visual_index: bool = False
 
 
 def load_settings() -> Settings:
     chroma_dir = os.getenv("CHROMA_PERSIST_DIR", "/app/chroma_db")
     state_dir = os.getenv("RAG_STATE_DIR", chroma_dir)
     mode = adaptive_mode()
+    visual_index = _flag("ADAPTIVE_VISUAL_INDEX")
     return Settings(
         mode=mode,
         adaptive_indexing=_flag("ADAPTIVE_INDEXING", "1" if mode == "on" else "0"),
@@ -78,7 +80,7 @@ def load_settings() -> Settings:
         chroma_dir=chroma_dir,
         legacy_collection=os.getenv("LEGACY_COLLECTION", "bookstack_articles"),
         adaptive_collection=os.getenv("ADAPTIVE_COLLECTION", "bookstack_articles_pc_v1"),
-        chunk_schema_version=SCHEMA_VERSION,
+        chunk_schema_version=f"{SCHEMA_VERSION}-visual" if visual_index else SCHEMA_VERSION,
         index_version=INDEX_VERSION,
         embedding_model_id=os.getenv("EMBEDDING_MODEL_ID", "gemini-embedding-001"),
         embed_max_tokens=int(os.getenv("EMBED_MAX_TOKENS", "180")),
@@ -110,6 +112,7 @@ def load_settings() -> Settings:
         catalog_book_page_size=int(os.getenv("CATALOG_BOOK_PAGE_SIZE", "20")),
         hierarchy_search=_flag("ADAPTIVE_HIERARCHY_SEARCH"),
         multi_query=_flag("ADAPTIVE_MULTI_QUERY"),
+        visual_index=visual_index,
     )
 
 
@@ -132,6 +135,7 @@ def manifest(settings: Settings) -> dict:
         "tools_enabled": settings.tools_enabled,
         "hierarchy_search": settings.hierarchy_search,
         "multi_query": settings.multi_query,
+        "visual_index": settings.visual_index,
         "reranker_enabled": settings.reranker_enabled,
         "max_model_calls": settings.max_model_calls,
     }

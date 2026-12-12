@@ -37,8 +37,13 @@ class ChildChunk:
         return estimate_tokens(self.embed_text)
 
 
-def chunk_document(page: PageDocument, child_tokens: int = 160, embed_max_tokens: int = 180) -> tuple:
-    sections = _sections(page.markdown)
+def chunk_document(
+    page: PageDocument, child_tokens: int = 160, embed_max_tokens: int = 180, *, visual_index: bool = False,
+) -> tuple:
+    structured = visual_index and page.text_markdown is not None
+    sections = _sections(page.text_markdown if structured else page.markdown)
+    if structured:
+        sections.extend((f"Image {image.ordinal}: {image.label}", image.description) for image in page.visuals)
     parents: List[ParentSection] = []
     children: List[ChildChunk] = []
     for index, (heading, body) in enumerate(sections):

@@ -1,7 +1,11 @@
 import re
+from html import escape
+
 import html2text
 from bs4 import BeautifulSoup
 from typing import List, Dict, Any, Optional
+
+from adaptive.contracts import VisualPassage
 
 class HTMLCleaner:
     def __init__(self):
@@ -29,11 +33,11 @@ class HTMLCleaner:
                     desc = image_descriptions.get(src)
                     if desc:
                         # Construct a rich visual block without raw image link
-                        clean_lines = [line.strip() for line in desc.splitlines() if line.strip()]
+                        clean_lines = [escape(line.strip()) for line in desc.splitlines() if line.strip()]
                         formatted_desc = "<br/>".join(clean_lines)
                         replacement_html = f"""
                         <p>
-                            <strong>[Görsel / Ekran Görüntüsü: {alt}]</strong><br/>
+                            <strong>[Görsel / Ekran Görüntüsü: {escape(alt)}]</strong><br/>
                             <blockquote>
                                 <strong>📷 Visual Context &amp; OCR:</strong><br/>
                                 {formatted_desc}
@@ -49,6 +53,18 @@ class HTMLCleaner:
         markdown = self.h2t.handle(html_content)
         markdown = re.sub(r'\n{3,}', '\n\n', markdown).strip()
         return markdown
+
+    def visual_passages(self, html_content: str, descriptions: Dict[str, str]) -> List[VisualPassage]:
+        if not descriptions:
+            return []
+        figures = []
+        soup = BeautifulSoup(html_content, "html.parser")
+        for ordinal, image in enumerate(soup.find_all("img"), start=1):
+            description = descriptions.get(image.get("src", "").strip(), "").strip()
+            if description:
+                label = (image.get("alt") or image.get("title") or "Screenshot").strip()
+                figures.append(VisualPassage(ordinal=ordinal, label=label[:250], description=description[:25_000]))
+        return figures
 
     def chunk_markdown(self, text: str, page_meta: Dict[str, Any], target_size: int = 800, max_size: int = 1200) -> List[Dict[str, Any]]:
         """

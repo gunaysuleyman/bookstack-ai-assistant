@@ -139,10 +139,14 @@ class BookStackSync:
                 markdown = self.cleaner.clean_to_markdown(html_content, image_descriptions=image_descriptions)
                 logger.info(f"Page ID {page_id}: Converted HTML content to Markdown with visual context.")
 
+            visuals = self.cleaner.visual_passages(html_content, image_descriptions)
+            text_markdown = self.cleaner.clean_to_markdown(html_content) if visuals else None
             return PageDocument(
                 page_id=int(page_id),
                 name=str(page_data.get("name") or ""),
                 markdown=markdown,
+                text_markdown=text_markdown,
+                visuals=visuals,
                 book_id=int(page_data.get("book_id") or 0),
                 book_name=str(page_data.get("book_name") or "General Library"),
                 chapter_id=int(page_data.get("chapter_id") or 0),

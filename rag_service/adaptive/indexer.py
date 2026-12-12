@@ -47,7 +47,11 @@ class Indexer:
             return "stale"
         if state and state["status"] == "tombstone" and int(state["generation"]) >= generation:
             return "tombstoned"
-        body_hash = content_hash(page.markdown)
+        if self.settings.visual_index and page.text_markdown is not None:
+            searchable = page.model_dump_json(include={"text_markdown", "visuals"})
+        else:
+            searchable = page.markdown
+        body_hash = content_hash(searchable)
         meta_hash = metadata_hash(page)
         unchanged = (
             state
@@ -75,6 +79,7 @@ class Indexer:
             page,
             child_tokens=self.settings.child_tokens,
             embed_max_tokens=self.settings.embed_max_tokens,
+            visual_index=self.settings.visual_index,
         )
         for parent in parents:
             parent.parent_id = f"{revision_id}_{parent.parent_id}"
