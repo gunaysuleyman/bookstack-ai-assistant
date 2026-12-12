@@ -68,7 +68,8 @@ def run(
                 page_id=page_id,
                 name=f"Sayfa {page_id}",
                 markdown=markdown,
-                book_name=f"Kitap {page_id % book_mod}",
+                book_id=1 + (page_id - 1) % book_mod,
+                book_name=f"Kitap {1 + (page_id - 1) % book_mod}",
                 shelf_names=[f"Raf {page_id % shelf_mod}"],
                 url=f"http://wiki.example/link/{page_id}",
                 generation=1,
@@ -96,19 +97,24 @@ def run(
         begin = time.perf_counter()
         result = engine.answer(f"KAPSAM-{page_id:05d}-01 process", scope, diagnostics=True)
         cited = result.get("evidence_page_ids") or []
-        return time.perf_counter() - begin, page_id in cited, all(scope.allows(found) for found in cited)
+        marker = f"KAPSAM-{page_id:05d}-01"
+        forbidden_text = not scope.allows(page_id) and marker in result.get("answer", "")
+        return time.perf_counter() - begin, page_id in cited, not forbidden_text and all(scope.allows(found) for found in cited)
 
     with ThreadPoolExecutor(max_workers=concurrency) as executor:
         observations = list(executor.map(measure, sampled_ids))
+        denied = list(executor.map(measure, range(searchable + 1, min(pages, searchable + 10) + 1)))
+    distinct_books = store.conn.execute("SELECT COUNT(DISTINCT book_id) AS n FROM catalog_pages").fetchone()["n"]
     durations = sorted(row[0] for row in observations)
     hits = [row[1] for row in observations]
     note = "Isolated synthetic corpus with local embeddings and extractive answers."
     return {
         "pages": pages,
-        "distinct_books": min(pages, book_mod),
+        "distinct_books": distinct_books,
         "concurrency": concurrency,
         "acl_pages": acl_pages,
-        "scope_violations": sum(not row[2] for row in observations),
+        "scope_violations": sum(not row[2] for row in [*observations, *denied]),
+        "denied_queries": len(denied),
         "sections_per_page": sections,
         "words_per_section": words_per_section,
         "chunks": vectors.collection.count(),

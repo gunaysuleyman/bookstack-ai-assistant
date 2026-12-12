@@ -68,6 +68,8 @@ def apply_reconcile(
     """Compare remote stubs with the adaptive index. A failed read does not delete local pages."""
     remote = list(list_remote())
     local_ids = set(store.list_page_ids() if local_page_ids is None else local_page_ids)
+    if local_ids and not remote:
+        raise SyncError("Empty source scan would delete all indexed pages. Confirm removals with individual delete events.")
     remote_pages = []
     for stub in remote:
         page_id = int(stub["id"])

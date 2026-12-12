@@ -278,7 +278,7 @@ class AdaptiveEngine:
             # A reroute costs route + judge + answer; without that many calls
             # left it could only end in a budget stop, so answer with the
             # insufficient-evidence message instead.
-            if attempt == 0 and self._calls_left(3):
+            if attempt == 0 and outcome["reason"] != "invalid_judgment" and self._calls_left(3):
                 reroute_reason = outcome["reason"] or "tool_failed"
                 note = (
                     "The previous route did not answer. "
@@ -399,7 +399,9 @@ class AdaptiveEngine:
                         step["payload"]["passages"] = passages
                         step["payload"].pop("evidence_gaps", None)
                         step["payload"].pop("separate_pages", None)
-                    expanded = self._judge_searches(query, [*searches, followup_step], [*payloads, followup], scope, history_text)
+                    expanded = self._judge_searches(
+                        query, [*searches, followup_step], [*payloads, followup], scope, history_text, retry_invalid=False,
+                    )
                     if expanded["judgment_valid"] and (expanded["final_chunk_ids"] or not trace["final_chunk_ids"]):
                         trace = expanded
                         existing_ids = {
@@ -426,7 +428,7 @@ class AdaptiveEngine:
             selected = self._selected_from_trace(trace, payloads, scope)
             if trace["judgment_valid"] and selected and trace.get("coverage") in ("complete", "partial"):
                 return {"answered": True, "kind": "document", "reason": "", "selected": selected, "trace": trace}
-            if not trace["judgment_valid"]:
+            if not trace["judgment_valid"] and trace["candidate_chunk_ids"]:
                 reason = "invalid_judgment"
             elif trace["unmet_needs"]:
                 reason = "evidence_unmet"
@@ -442,36 +444,42 @@ class AdaptiveEngine:
             "trace": trace,
         }
 
-    def _judge_searches(self, query: str, searches: List[dict], payloads: List[dict], scope, history_text: str = "") -> dict:
+    def _judge_searches(
+        self, query: str, searches: List[dict], payloads: List[dict], scope, history_text: str = "",
+        *, retry_invalid: bool = True,
+    ) -> dict:
         candidates = collect_evidence_candidates(self.tools, searches, scope)
         judgment = None
-        # Judging without a call left for the answer cannot produce an answer.
-        if candidates and self._calls_left(2):
-            try:
-                judged = self._invoke_llm(
-                    EVIDENCE_JUDGE_INSTRUCTION,
-                    evidence_judge_prompt(
-                        query,
-                        self.settings.max_tool_result_passages,
-                        candidates,
-                        history_text=history_text,
-                        search_queries=[
-                            query
-                            for step in searches
-                            for query in step["payload"].get("queries", [str(step["payload"].get("query") or "")])
-                        ],
-                        include_metadata=self.settings.hierarchy_search,
-                    ),
-                    "evidence_judge",
-                )
-                judgment = parse_evidence_judgment(
-                    getattr(judged, "text", "") or "",
-                    {item.get("chunk_id") for item in candidates},
-                )
-            except BudgetExhausted:
-                logger.warning("Evidence judgment skipped; model budget is exhausted")
-            except Exception:
-                logger.warning("Evidence judgment failed")
+        if candidates:
+            prompt = evidence_judge_prompt(
+                query,
+                self.settings.max_tool_result_passages,
+                candidates,
+                history_text=history_text,
+                search_queries=[
+                    search_query
+                    for step in searches
+                    for search_query in step["payload"].get("queries", [str(step["payload"].get("query") or "")])
+                ],
+                include_metadata=self.settings.hierarchy_search,
+            )
+            allowed_ids = {item["chunk_id"] for item in candidates}
+            for attempt in range(2 if retry_invalid else 1):
+                if not self._calls_left(2):
+                    break
+                instruction = EVIDENCE_JUDGE_INSTRUCTION
+                if attempt:
+                    instruction += " The previous result could not be parsed. Return the requested JSON object only."
+                try:
+                    judged = self._invoke_llm(instruction, prompt, "evidence_judge")
+                    judgment = parse_evidence_judgment(getattr(judged, "text", "") or "", allowed_ids)
+                except BudgetExhausted:
+                    break
+                except Exception:
+                    logger.warning("Evidence judgment failed")
+                    break
+                if judgment is not None:
+                    break
         return focus_retrieved_evidence(
             self.tools,
             query,

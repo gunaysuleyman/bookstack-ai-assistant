@@ -5,7 +5,7 @@ import threading
 import time
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
-from adaptive.contracts import AuthorizationScope, SyncJob
+from adaptive.contracts import AuthorizationScope, PageDocument, SyncJob
 
 
 def connect(path: str) -> sqlite3.Connection:
@@ -143,6 +143,8 @@ class StateStore:
                 content_hash TEXT,
                 metadata_hash TEXT,
                 page_json TEXT,
+                chunk_schema_version TEXT,
+                embedding_model_id TEXT,
                 updated_at REAL
             );
             CREATE TABLE IF NOT EXISTS parent_records (
@@ -234,6 +236,12 @@ class StateStore:
             )
             """
         )
+
+        with self.transaction():
+            revision_columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(revisions)").fetchall()}
+            for column in ("chunk_schema_version", "embedding_model_id"):
+                if column not in revision_columns:
+                    self.conn.execute(f"ALTER TABLE revisions ADD COLUMN {column} TEXT")
 
         self._init_page_metadata_search()
 
@@ -515,14 +523,19 @@ class StateStore:
         content_hash: str,
         metadata_hash: str,
         generation: int,
+        schema_version: str,
+        model_id: str,
     ) -> None:
         with self.transaction():
             self.conn.execute(
                 """
-                INSERT INTO revisions(revision_id, page_id, state, generation, content_hash, metadata_hash, page_json, updated_at)
-                VALUES (?, ?, 'prepared', ?, ?, ?, ?, ?)
+                INSERT INTO revisions(
+                    revision_id, page_id, state, generation, content_hash, metadata_hash, page_json,
+                    chunk_schema_version, embedding_model_id, updated_at
+                ) VALUES (?, ?, 'prepared', ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (revision_id, page.page_id, generation, content_hash, metadata_hash, page.model_dump_json(), time.time()),
+                (revision_id, page.page_id, generation, content_hash, metadata_hash, page.model_dump_json(),
+                 schema_version, model_id, time.time()),
             )
             self.conn.executemany(
                 "INSERT INTO parent_records(parent_id, page_id, revision_id, heading, body, ordinal) VALUES (?, ?, ?, ?, ?, ?)",
@@ -692,6 +705,16 @@ class StateStore:
                     retired_revisions,
                 )
         return old_ids
+
+    def advance_unchanged(self, page: PageDocument, active_revision: str, generation: int) -> bool:
+        updated = self.conn.execute(
+            """
+            UPDATE page_state SET generation = ?, source_updated_at = ?, updated_at = ?
+            WHERE page_id = ? AND status = 'published' AND active_revision = ? AND generation <= ?
+            """,
+            (generation, page.updated_at, time.time(), page.page_id, active_revision, generation),
+        )
+        return updated.rowcount == 1
 
     def update_metadata_only(self, page: Any, metadata_hash: str, generation: int) -> bool:
         state = self.get_page_state(page.page_id)

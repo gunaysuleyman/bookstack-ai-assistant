@@ -21,6 +21,8 @@ class IndexWorker:
             self.store.purge_expired_scopes()
         except Exception:
             logger.exception("Expired scope purge failed")
+        if self.settings.mode == "on" and not self.settings.adaptive_indexing:
+            return False
         job = self.store.lease_next("api-worker", self.settings.job_lease_seconds)
         if job is None:
             return False

@@ -50,27 +50,20 @@ class ImageProcessor:
             with self._get_connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute("""
-                    CREATE TABLE IF NOT EXISTS page_images (
-                        image_url TEXT PRIMARY KEY,
-                        page_id INTEGER,
-                        image_hash TEXT,
-                        alt_text TEXT,
-                        visual_description TEXT,
-                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                    );
+                    CREATE TABLE IF NOT EXISTS page_image_cache (
+                        page_id INTEGER NOT NULL,
+                        image_url TEXT NOT NULL,
+                        alt_text TEXT NOT NULL,
+                        image_hash TEXT NOT NULL,
+                        visual_description TEXT NOT NULL,
+                        vision_model TEXT NOT NULL,
+                        prompt_version TEXT NOT NULL,
+                        etag TEXT,
+                        last_modified TEXT,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        PRIMARY KEY (page_id, image_url, alt_text)
+                    )
                 """)
-                cursor.execute("CREATE INDEX IF NOT EXISTS idx_page_images_page_id ON page_images(page_id);")
-                cursor.execute("CREATE INDEX IF NOT EXISTS idx_page_images_hash ON page_images(image_hash);")
-                existing = {row[1] for row in cursor.execute("PRAGMA table_info(page_images)")}
-                for name, decl in (
-                    ("vision_model", "TEXT"),
-                    ("prompt_version", "TEXT"),
-                    ("etag", "TEXT"),
-                    ("last_modified", "TEXT"),
-                ):
-                    if name not in existing:
-                        cursor.execute(f"ALTER TABLE page_images ADD COLUMN {name} {decl}")
                 conn.commit()
             logger.info(f"Image descriptions SQLite database initialized at {self.db_path}")
         except Exception as e:
@@ -282,7 +275,7 @@ class ImageProcessor:
         with self._get_connection() as conn:
             conn.execute(
                 """
-                INSERT OR REPLACE INTO page_images (
+                INSERT OR REPLACE INTO page_image_cache (
                     image_url, page_id, image_hash, alt_text, visual_description,
                     vision_model, prompt_version, etag, last_modified, updated_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
@@ -329,11 +322,12 @@ class ImageProcessor:
                 with self._get_connection() as conn:
                     cached = conn.execute(
                         """
-                        SELECT visual_description FROM page_images
-                        WHERE image_hash = ? AND vision_model = ? AND prompt_version = ?
-                          AND visual_description IS NOT NULL AND visual_description != ''
+                        SELECT visual_description FROM page_image_cache
+                        WHERE page_id = ? AND image_url = ? AND alt_text = ?
+                          AND image_hash = ? AND vision_model = ? AND prompt_version = ?
+                          AND visual_description != ''
                         """,
-                        (img_hash, self.cache_model, prompt_version),
+                        (page_id, src, alt, img_hash, self.cache_model, prompt_version),
                     ).fetchone()
                 if cached and cached[0]:
                     self._save_image_cache(src, page_id, img_hash, alt, cached[0], etag, last_modified)

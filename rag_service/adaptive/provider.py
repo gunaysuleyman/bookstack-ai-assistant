@@ -305,6 +305,8 @@ def _call_once(
 
 def _parse_gemini_candidate(data: Dict[str, Any]) -> Dict[str, Any]:
     candidate = (data.get("candidates") or [{}])[0]
+    if candidate.get("finishReason") not in {None, "STOP"}:
+        raise RuntimeError("Gemini did not complete the response")
     content = candidate.get("content") or {"role": "model", "parts": []}
     parts = content.get("parts") or []
     texts = []
@@ -427,6 +429,8 @@ def _contents_to_responses_input(contents: Optional[List[Dict[str, Any]]], user_
 
 
 def _parse_responses_output(data: Dict[str, Any]) -> Dict[str, Any]:
+    if data.get("status") not in {None, "completed"}:
+        raise RuntimeError("OpenAI did not complete the response")
     texts = []
     calls: List[FunctionCall] = []
     parts = []

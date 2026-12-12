@@ -465,8 +465,8 @@ EVIDENCE_JUDGE_INSTRUCTION = (
     "Return one JSON object and nothing else. Keys:\n"
     "separate_topics: true when the question asks about two different subjects that may live on different pages. "
     "false when it is one task, even if that task has several actions.\n"
-    "needs: short phrases describing the resolved information need in the user's language.\n"
-    "unmet_needs: needs that none of the passages answer. "
+    "needs: an array of short strings describing the resolved information needs in the user's language.\n"
+    "unmet_needs: an array of strings for needs that none of the passages answer. Use [] for no unmet needs. "
     "A passage answers a need when it supplies the requested information, whether that is a fact, person, "
     "contact, relationship, explanation, or action. Do not require identical wording. "
     "Repeating the question or discussing an unrelated subject does not answer it. "
@@ -543,6 +543,9 @@ def parse_evidence_judgment(text: str, allowed_ids: set) -> Optional[dict]:
         return None
     if not isinstance(data.get("separate_topics"), bool):
         return None
+    for key in ("needs", "unmet_needs"):
+        if isinstance(data.get(key), str):
+            data[key] = [data[key]]
     if not all(isinstance(data.get(key), list) for key in ("needs", "unmet_needs", "use_chunk_ids")):
         return None
     if not all(isinstance(item, str) for key in ("needs", "unmet_needs", "use_chunk_ids") for item in data[key]):

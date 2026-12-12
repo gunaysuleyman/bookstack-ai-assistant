@@ -483,10 +483,11 @@ async def handle_webhook(request: Request, x_webhook_token: Optional[str] = Head
     event = data.get("event")
     related = data.get("related_item") or {}
     page_id = related.get("id")
-    if event in {"page_create", "page_update", "page_delete", "book_update"} and (
-        type(page_id) is not int or not 1 <= page_id <= 2**63 - 1
-    ):
-        raise HTTPException(status_code=400, detail="Invalid BookStack item ID")
+    if event in {"page_create", "page_update", "page_delete", "book_update"}:
+        if type(page_id) is not int or not 1 <= page_id <= 2**63 - 1:
+            raise HTTPException(status_code=400, detail="Invalid BookStack item ID")
+        if settings.mode == "on" and not settings.adaptive_indexing:
+            raise HTTPException(status_code=409, detail="Webhook writes require adaptive indexing while adaptive answering is enabled.")
     if event in {"page_create", "page_update"} and page_id:
         job_id = state_store.enqueue(int(page_id), "page_upsert", {"page_id": int(page_id)})
         return {"status": "accepted", "job_id": job_id}

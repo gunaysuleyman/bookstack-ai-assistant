@@ -62,7 +62,8 @@ class Indexer:
             and state["embedding_model_id"] == self.settings.embedding_model_id
         )
         if unchanged:
-            return "unchanged"
+            advanced = self.store.advance_unchanged(page, state["active_revision"], generation)
+            return "unchanged" if advanced else "stale"
         metadata_only = (
             state
             and state["status"] == "published"
@@ -94,6 +95,8 @@ class Indexer:
             content_hash=body_hash,
             metadata_hash=meta_hash,
             generation=generation,
+            schema_version=self.settings.chunk_schema_version,
+            model_id=self.settings.embedding_model_id,
         )
         metadatas = []
         for child in children:
@@ -158,7 +161,9 @@ class Indexer:
         actions = []
         for revision in self.store.incomplete_revisions():
             revision_id = revision["revision_id"]
-            if revision["state"] == "prepared":
+            same_schema = revision["chunk_schema_version"] == self.settings.chunk_schema_version
+            same_model = revision["embedding_model_id"] == self.settings.embedding_model_id
+            if revision["state"] == "prepared" or not (same_schema and same_model):
                 ids = self.store.discard_revision(revision_id)
                 self.vectors.delete(ids)
                 actions.append(f"discarded:{revision_id}")

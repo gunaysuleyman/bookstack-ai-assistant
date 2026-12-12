@@ -8,7 +8,7 @@ import time
 from urllib.parse import urlsplit
 
 import httpx
-from pydantic import BaseModel, Field, PositiveInt
+from pydantic import BaseModel, Field, PositiveInt, model_validator
 
 from adaptive.auth import sign_payload
 
@@ -19,6 +19,16 @@ class ReplayCase(BaseModel):
     allowed_page_ids: list[PositiveInt]
     expected_page_ids: list[PositiveInt]
     answer_contains: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def check_expectations(self):
+        if not set(self.expected_page_ids) <= set(self.allowed_page_ids):
+            raise ValueError("Expected sources must be allowed")
+        if not self.expected_page_ids and not self.answer_contains:
+            raise ValueError("A no-source case needs expected abstention text")
+        if any(not phrase.strip() for phrase in self.answer_contains):
+            raise ValueError("Expected answer phrases must be nonempty")
+        return self
 
 
 def local_search_url(base_url: str) -> str:
@@ -41,6 +51,8 @@ def replay(client: httpx.Client, url: str, secret: str, cases: list[ReplayCase])
         }
         begin = time.perf_counter()
         status = None
+        source_match = answer_match = scope_violation = False
+        usage = {}
         try:
             response = client.post(
                 endpoint, json={"query": case.question, "current_page": None, "user_token": sign_payload(scope, secret)},
@@ -49,23 +61,26 @@ def replay(client: httpx.Client, url: str, secret: str, cases: list[ReplayCase])
             status = response.status_code
             body = response.raise_for_status().json()
             sources = {int(source["page_id"]) for source in body["sources"]}
-            answer = body["answer"].casefold()
             scope_violation = not sources <= set(case.allowed_page_ids)
             source_match = sources == set(case.expected_page_ids)
-            answer_match = all(phrase.casefold() in answer for phrase in case.answer_contains)
+            answer = body["answer"].casefold()
             usage = body.get("context_usage") or {}
+            if not isinstance(usage, dict):
+                raise TypeError("Invalid response usage")
+            answered = bool(answer.strip()) and usage.get("stop_reason") not in {"budget", "model_error", "evidence_error"}
+            answer_match = answered and all(phrase.casefold() in answer for phrase in case.answer_contains)
         except (httpx.HTTPError, AttributeError, KeyError, TypeError, ValueError):
-            source_match = answer_match = scope_violation = False
             usage = {}
         observations.append({
             "case": case.id, "http": status, "source_match": source_match, "answer_match": answer_match,
-            "scope_violation": scope_violation, "seconds": round(time.perf_counter() - begin, 4),
+            "passed": source_match and answer_match and not scope_violation,
+            "scope_violation": scope_violation, "answer_terms_checked": bool(case.answer_contains), "seconds": round(time.perf_counter() - begin, 4),
             "reported_tokens": usage.get("actual_tokens"), "stop": usage.get("stop_reason"),
         })
     times = sorted(row["seconds"] for row in observations)
     return {
         "cases": len(observations),
-        "passed": sum(row["source_match"] and row["answer_match"] and not row["scope_violation"] for row in observations),
+        "passed": sum(row["passed"] for row in observations),
         "scope_violations": sum(row["scope_violation"] for row in observations),
         "p95_seconds": times[math.ceil(0.95 * len(times)) - 1] if times else None,
         "results": observations,
@@ -77,6 +92,7 @@ def main():
     parser.add_argument("--baseline", required=True)
     parser.add_argument("--candidate", required=True)
     parser.add_argument("--cases", required=True, type=Path)
+    parser.add_argument("--require-no-regression", action="store_true")
     args = parser.parse_args()
     baseline_secret = os.getenv("RAG_REPLAY_BASELINE_SECRET")
     candidate_secret = os.getenv("RAG_REPLAY_CANDIDATE_SECRET")
@@ -86,12 +102,21 @@ def main():
     cases = [ReplayCase.model_validate(raw) for raw in raw_cases]
     if not cases or len({case.id for case in cases}) != len(cases):
         parser.error("Provide at least one test case and use unique case IDs")
+    if local_search_url(args.baseline) == local_search_url(args.candidate):
+        parser.error("Use two distinct local endpoints")
     with httpx.Client(timeout=120.0, trust_env=False) as client:
-        for name, url, key in (
-            ("baseline", args.baseline, baseline_secret), ("candidate", args.candidate, candidate_secret)
-        ):
-            print(json.dumps({"variant": name, **replay(client, url, key, cases)}, ensure_ascii=False))
+        baseline = replay(client, args.baseline, baseline_secret, cases)
+        candidate = replay(client, args.candidate, candidate_secret, cases)
+    print(json.dumps({"variant": "baseline", **baseline}, ensure_ascii=False))
+    print(json.dumps({"variant": "candidate", **candidate}, ensure_ascii=False))
+    return int(args.require_no_regression and not passes_pilot_gate(baseline, candidate))
+
+
+def passes_pilot_gate(baseline: dict, candidate: dict) -> bool:
+    prior_passes = {result["case"] for result in baseline["results"] if result["passed"]}
+    current_passes = {result["case"] for result in candidate["results"] if result["passed"]}
+    return bool(prior_passes) and prior_passes <= current_passes and candidate["scope_violations"] == 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
