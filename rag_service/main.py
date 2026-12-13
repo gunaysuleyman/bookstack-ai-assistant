@@ -558,8 +558,11 @@ def startup_event():
         raise RuntimeError("WEBHOOK_SECRET is required when ADAPTIVE_INDEXING is enabled")
     logger.info("RAG service starting. Startup full sync is disabled.")
     _build_adaptive()
-    if settings.adaptive_indexing and adaptive_indexer is not None:
-        adaptive_indexer.recover()
+    if adaptive_indexer is not None:
+        if settings.adaptive_indexing:
+            adaptive_indexer.recover()
+        if search_admission is not None:
+            adaptive_indexer.vectors.warm_search()
     if os.getenv("ENABLE_INDEX_WORKER", "1") == "1":
         index_worker = IndexWorker(state_store, settings, _handle_job)
         index_worker.start()

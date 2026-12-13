@@ -425,7 +425,11 @@ class ToolRegistry:
         original = original_query.strip()[:2000]
         if self.settings.multi_query and original and original.casefold() != parsed.query.casefold():
             queries.insert(0, original)
-        rankings = [self.searcher.search(query, scope, fetch) for query in queries]
+        if len(queries) > 1 and scope.allowed_page_ids != []:
+            active = self.store.active_revision_map()
+            rankings = [self.searcher.search(query, scope, fetch, active=active) for query in queries]
+        else:
+            rankings = [self.searcher.search(parsed.query, scope, fetch)]
         found = rankings[0]
         if len(rankings) > 1:
             by_id = {item.chunk_id: item for ranking in rankings for item in ranking}

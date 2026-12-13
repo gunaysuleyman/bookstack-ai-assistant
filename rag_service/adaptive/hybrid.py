@@ -72,6 +72,7 @@ class HybridSearcher:
         vector_rank = {chunk_id: index for index, chunk_id in enumerate(vector_ids, start=1)}
         lexical_rank = {chunk_id: index for index, chunk_id in enumerate(lexical_ids, start=1)}
         candidates = []
+        page_states = {}
         for chunk_id in ordered:
             row = records.get(chunk_id)
             if row is None:
@@ -82,7 +83,9 @@ class HybridSearcher:
                 continue
             if (allowed is not None and page_id not in allowed) or (scope.source_namespace == "bookstack" and page_id <= 0):
                 continue
-            state = self.store.get_page_state(page_id)
+            if page_id not in page_states:
+                page_states[page_id] = self.store.get_page_state(page_id)
+            state = page_states[page_id]
             candidates.append(
                 RetrievalCandidate(
                     page_id=page_id,

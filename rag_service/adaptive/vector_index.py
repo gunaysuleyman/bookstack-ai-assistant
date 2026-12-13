@@ -39,6 +39,14 @@ class VectorIndex:
             metadata=metadata,
         )
 
+    def warm_search(self) -> None:
+        # Exercise the stored graph before the first admitted search. A stored
+        # vector avoids a provider call and no document content leaves Chroma.
+        sample = self.collection.get(limit=1, include=["embeddings"]).get("embeddings")
+        if sample is not None and len(sample):
+            embedding = [float(value) for value in sample[0]]
+            self.collection.query(query_embeddings=[embedding], n_results=1, include=[])
+
     def add(self, ids: Sequence[str], documents: Sequence[str], metadatas: Sequence[dict]) -> None:
         if not ids:
             return
