@@ -10,6 +10,7 @@ from pathlib import Path
 from adaptive.request_limits import RequestDeadlineExceeded, current_deadline, remaining_request_seconds
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
+from adaptive.chunking import split_sections
 from adaptive.contracts import AuthorizationScope, PageDocument, SyncJob
 
 
@@ -933,6 +934,35 @@ class StateStore:
             "SELECT * FROM parent_records WHERE parent_id = ? AND revision_id = ?",
             (parent_id, revision_id),
         ).fetchone()
+
+    def structured_visual_chunks(self, chunk_ids: Sequence[str], schema_version: str) -> set[str]:
+        if not chunk_ids:
+            return set()
+        placeholders = ",".join("?" for _ in chunk_ids)
+        rows = self._read_conn.execute(
+            f"""
+            SELECT c.chunk_id, c.revision_id, p.ordinal, r.page_json
+            FROM chunk_records c
+            JOIN parent_records p ON p.parent_id = c.parent_id AND p.revision_id = c.revision_id
+            JOIN page_state s ON s.page_id = c.page_id AND s.active_revision = c.revision_id
+            JOIN revisions r ON r.revision_id = c.revision_id
+            WHERE c.chunk_id IN ({placeholders}) AND r.chunk_schema_version = ?
+            """,
+            [*chunk_ids, schema_version],
+        ).fetchall()
+        bounds = {}
+        visuals = set()
+        for row in rows:
+            revision = row["revision_id"]
+            if revision not in bounds:
+                page = json.loads(row["page_json"] or "{}")
+                markdown = page.get("text_markdown")
+                start = len(split_sections(markdown)) if markdown is not None else 0
+                count = len(page.get("visuals") or []) if markdown is not None else 0
+                bounds[revision] = range(start, start + count)
+            if row["ordinal"] in bounds[revision]:
+                visuals.add(row["chunk_id"])
+        return visuals
 
     def page_chunks(self, page_id: int, revision_id: str) -> List[sqlite3.Row]:
         return self._read_conn.execute(

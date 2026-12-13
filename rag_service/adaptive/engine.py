@@ -35,9 +35,13 @@ _WORD = re.compile(r"\w+", re.UNICODE)
 _PAGE_CITATION = re.compile(r"(?:page_id=|page:)(-?\d+)")
 _EMAIL = re.compile(r"[\w.+-]+@[\w.-]+\.\w+")
 _SCREENSHOT_REFERENCE = re.compile(
-    r"\b(?:in|on|from)\b[^.!?\n]{0,100}\bscreenshots?\b|"
+    r"\b(?:in|on|from)\b[^,.!?\n]{0,100}\bscreenshots?\b|"
+    r"\b(?:what|which)\b[^.!?\n]{0,100}\bscreenshots?\s+(?:show|display|contain)s?\b|"
     r"\bekran görüntüsün(?:de(?:ki)?|den)\b|"
     r"\b(?:dans|sur)\b[^.!?\n]{0,100}\bcapture d['’]écran\b"
+)
+_SCREENSHOT_CREATION = re.compile(
+    r"\bhow\b[^.!?\n]{0,60}\b(?:take|capture|create|save|attach)\b[^.!?\n]{0,40}\bscreenshots?\b"
 )
 _IMAGE_SECTION = re.compile(r"^Image [0-9]+:")
 
@@ -485,14 +489,18 @@ class AdaptiveEngine:
             self.tools, searches, scope, limit=self._judge_candidate_limit() if library_search else 8,
             balance_searches=library_search,
         )
+        normalized_query = fold(query).replace("ı", "i")
         screenshot_evidence = (
             library_search and self.settings.visual_index
-            and bool(_SCREENSHOT_REFERENCE.search(fold(query).replace("ı", "i")))
+            and _SCREENSHOT_REFERENCE.search(normalized_query)
+            and not _SCREENSHOT_CREATION.search(normalized_query)
         )
         if screenshot_evidence:
             # A request for content shown in a screenshot needs evidence from
             # the structured image index. Similar prose can contain an unrelated example.
-            candidates = [p for p in candidates if _IMAGE_SECTION.match(p.get("heading") or "")]
+            image_candidates = [p["chunk_id"] for p in candidates if _IMAGE_SECTION.match(p.get("heading") or "")]
+            visual_chunks = self.store.structured_visual_chunks(image_candidates, self.settings.chunk_schema_version)
+            candidates = [p for p in candidates if p["chunk_id"] in visual_chunks]
         judgment = None
         if candidates:
             prompt = evidence_judge_prompt(

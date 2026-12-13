@@ -41,7 +41,7 @@ def chunk_document(
     page: PageDocument, child_tokens: int = 160, embed_max_tokens: int = 180, *, visual_index: bool = False,
 ) -> tuple:
     structured = visual_index and page.text_markdown is not None
-    sections = _sections(page.text_markdown if structured else page.markdown)
+    sections = split_sections(page.text_markdown if structured else page.markdown)
     if structured:
         sections.extend((f"Image {image.ordinal}: {image.label}", image.description) for image in page.visuals)
     parents: List[ParentSection] = []
@@ -67,7 +67,7 @@ def chunk_document(
     return parents, children
 
 
-def _sections(markdown: str) -> List[tuple]:
+def split_sections(markdown: str) -> List[tuple]:
     if not markdown.strip():
         return []
     heading = ""
