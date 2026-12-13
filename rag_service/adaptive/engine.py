@@ -34,6 +34,13 @@ logger = logging.getLogger("AdaptiveEngine")
 _WORD = re.compile(r"\w+", re.UNICODE)
 _PAGE_CITATION = re.compile(r"(?:page_id=|page:)(-?\d+)")
 _EMAIL = re.compile(r"[\w.+-]+@[\w.-]+\.\w+")
+_SCREENSHOT_REFERENCE = re.compile(
+    r"\b(?:in|on|from)\b[^.!?\n]{0,100}\bscreenshots?\b|"
+    r"\bekran görüntüsün(?:de(?:ki)?|den)\b|"
+    r"\b(?:dans|sur)\b[^.!?\n]{0,100}\bcapture d['’]écran\b"
+)
+_IMAGE_SECTION = re.compile(r"^Image [0-9]+:")
+
 
 
 def _tokens(text: str) -> set:
@@ -478,6 +485,14 @@ class AdaptiveEngine:
             self.tools, searches, scope, limit=self._judge_candidate_limit() if library_search else 8,
             balance_searches=library_search,
         )
+        screenshot_evidence = (
+            library_search and self.settings.visual_index
+            and bool(_SCREENSHOT_REFERENCE.search(fold(query).replace("ı", "i")))
+        )
+        if screenshot_evidence:
+            # A request for content shown in a screenshot needs evidence from
+            # the structured image index. Similar prose can contain an unrelated example.
+            candidates = [p for p in candidates if _IMAGE_SECTION.match(p.get("heading") or "")]
         judgment = None
         if candidates:
             prompt = evidence_judge_prompt(
@@ -502,6 +517,13 @@ class AdaptiveEngine:
                 instruction = EVIDENCE_JUDGE_INSTRUCTION.format(followup_language=followup_language)
                 if library_search:
                     instruction += LIBRARY_EVIDENCE_JUDGE_GUIDANCE
+                if screenshot_evidence:
+                    instruction += (
+                        " These passages describe screenshots. Require evidence identifying the requested "
+                        "screen, dialog, table row, or visual region. An example from a different screenshot "
+                        "cannot answer the question. If the requested image or item is absent, use coverage none "
+                        "and leave both evidence ID lists empty."
+                    )
                 if attempt:
                     instruction += " The previous result could not be parsed. Return the requested JSON object only."
                 try:
