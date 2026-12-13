@@ -72,7 +72,10 @@ class HybridSearcher:
         vector_rank = {chunk_id: index for index, chunk_id in enumerate(vector_ids, start=1)}
         lexical_rank = {chunk_id: index for index, chunk_id in enumerate(lexical_ids, start=1)}
         candidates = []
-        page_states = {}
+        page_states = self.store.get_page_states(
+            int(row["page_id"]) for row in records.values()
+            if scope.allows(int(row["page_id"]))
+        )
         for chunk_id in ordered:
             row = records.get(chunk_id)
             if row is None:
@@ -83,9 +86,9 @@ class HybridSearcher:
                 continue
             if (allowed is not None and page_id not in allowed) or (scope.source_namespace == "bookstack" and page_id <= 0):
                 continue
-            if page_id not in page_states:
-                page_states[page_id] = self.store.get_page_state(page_id)
-            state = page_states[page_id]
+            state = page_states.get(page_id)
+            if state is None or state["status"] != "published" or state["active_revision"] != revision_id:
+                continue
             candidates.append(
                 RetrievalCandidate(
                     page_id=page_id,
@@ -94,8 +97,8 @@ class HybridSearcher:
                     revision_id=revision_id,
                     heading=str(row["heading"] or ""),
                     text=str(row["body"] or ""),
-                    title=str(state["title"] or "") if state else "",
-                    url=str(state["url"] or "") if state else "",
+                    title=str(state["title"] or ""),
+                    url=str(state["url"] or ""),
                     vector_rank=vector_rank.get(chunk_id),
                     lexical_rank=lexical_rank.get(chunk_id),
                     fusion_score=fused[chunk_id],

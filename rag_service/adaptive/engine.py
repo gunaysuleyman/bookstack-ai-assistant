@@ -1,4 +1,5 @@
 import inspect
+from contextlib import nullcontext
 import logging
 import re
 from typing import Any, Callable, Dict, List, Optional
@@ -119,7 +120,8 @@ class AdaptiveEngine:
     ) -> dict:
         deadline_s = remaining_request_seconds(self.settings.request_deadline_s)
         budget = CallBudget(self.settings.max_model_calls, deadline_s, now=self._clock)
-        with bind_budget(budget):
+        reads = self.store.search_reads() if self.settings.sqlite_search_readers else nullcontext()
+        with bind_budget(budget), reads:
             return self._answer_bound(query, scope, current_page, history, diagnostics, budget)
 
     def _answer_bound(self, query, scope, current_page, history, diagnostics: bool, budget: CallBudget) -> dict:

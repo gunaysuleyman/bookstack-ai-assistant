@@ -3,6 +3,9 @@ import os
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
+from pathlib import Path
 
 from adaptive.request_limits import RequestDeadlineExceeded, current_deadline, remaining_request_seconds
 from typing import Any, Dict, Iterable, List, Optional, Sequence
@@ -102,7 +105,31 @@ class StateStore:
         self._lock = threading.RLock()
         self._raw = connect(path)
         self.conn = _LockedConnection(self._raw, self._lock)
+        self._search_reader: ContextVar[Optional[_LockedConnection]] = ContextVar("sqlite_search_reader", default=None)
         self._init()
+
+    @contextmanager
+    def search_reads(self):
+        # One WAL reader per search keeps retrieval off the publication lock.
+        # Autocommit gives each statement a fresh view of committed revisions.
+        if self.path == ":memory:" or self._search_reader.get() is not None:
+            yield
+            return
+        remaining_request_seconds()
+        uri = Path(self.path).resolve().as_uri() + "?mode=ro"
+        raw = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=_SQLITE_BUSY_MS / 1000)
+        raw.row_factory = sqlite3.Row
+        reader = _LockedConnection(raw, threading.RLock())
+        token = self._search_reader.set(reader)
+        try:
+            yield
+        finally:
+            self._search_reader.reset(token)
+            reader.close()
+
+    @property
+    def _read_conn(self) -> _LockedConnection:
+        return self._search_reader.get() or self.conn
 
     def close(self) -> None:
         self.conn.close()
@@ -324,7 +351,7 @@ class StateStore:
             # choose repeated virtual-table lookups, one for each allowed page.
             filters.append("CAST(rowid AS INTEGER) IN (SELECT value FROM json_each(?))")
             params.append(json.dumps(list(allowed)))
-        rows = self.conn.execute(
+        rows = self._read_conn.execute(
             f"""
             SELECT rowid AS page_id FROM page_metadata_fts
             WHERE {" AND ".join(filters)}
@@ -336,7 +363,7 @@ class StateStore:
         return [int(row["page_id"]) for row in rows]
 
     def first_chunk_id(self, page_id: int, revision_id: str) -> Optional[str]:
-        row = self.conn.execute(
+        row = self._read_conn.execute(
             """
             SELECT chunk_id FROM chunk_records WHERE page_id = ? AND revision_id = ?
             ORDER BY ordinal LIMIT 1
@@ -503,10 +530,20 @@ class StateStore:
         return counts
 
     def get_page_state(self, page_id: int) -> Optional[sqlite3.Row]:
-        return self.conn.execute("SELECT * FROM page_state WHERE page_id = ?", (page_id,)).fetchone()
+        return self._read_conn.execute("SELECT * FROM page_state WHERE page_id = ?", (page_id,)).fetchone()
+
+    def get_page_states(self, page_ids: Iterable[int]) -> Dict[int, sqlite3.Row]:
+        ids = sorted(set(page_ids))
+        if not ids:
+            return {}
+        rows = self._read_conn.execute(
+            "SELECT * FROM page_state WHERE page_id IN (SELECT value FROM json_each(?))",
+            (json.dumps(ids),),
+        ).fetchall()
+        return {int(row["page_id"]): row for row in rows}
 
     def active_revision_map(self) -> Dict[int, str]:
-        rows = self.conn.execute(
+        rows = self._read_conn.execute(
             "SELECT page_id, active_revision FROM page_state WHERE status = 'published' AND active_revision IS NOT NULL"
         ).fetchall()
         return {int(row["page_id"]): str(row["active_revision"]) for row in rows}
@@ -852,7 +889,7 @@ class StateStore:
             # One bound ACL set keeps the query count independent of library size.
             filters.append("p.page_id IN (SELECT value FROM json_each(?))")
             params.append(json.dumps([int(page_id) for page_id in page_ids]))
-        return self.conn.execute(
+        return self._read_conn.execute(
             f"""
             SELECT chunks_fts.chunk_id AS chunk_id, chunks_fts.page_id AS page_id,
                    chunks_fts.revision_id AS revision_id, bm25(chunks_fts) AS score
@@ -885,26 +922,26 @@ class StateStore:
         if not chunk_ids:
             return {}
         placeholders = ",".join("?" for _ in chunk_ids)
-        rows = self.conn.execute(
+        rows = self._read_conn.execute(
             f"SELECT * FROM chunk_records WHERE chunk_id IN ({placeholders})",
             list(chunk_ids),
         ).fetchall()
         return {row["chunk_id"]: row for row in rows}
 
     def get_parent(self, parent_id: str, revision_id: str) -> Optional[sqlite3.Row]:
-        return self.conn.execute(
+        return self._read_conn.execute(
             "SELECT * FROM parent_records WHERE parent_id = ? AND revision_id = ?",
             (parent_id, revision_id),
         ).fetchone()
 
     def page_chunks(self, page_id: int, revision_id: str) -> List[sqlite3.Row]:
-        return self.conn.execute(
+        return self._read_conn.execute(
             "SELECT * FROM chunk_records WHERE page_id = ? AND revision_id = ? ORDER BY ordinal",
             (page_id, revision_id),
         ).fetchall()
 
     def page_parents(self, page_id: int, revision_id: str) -> List[sqlite3.Row]:
-        return self.conn.execute(
+        return self._read_conn.execute(
             "SELECT * FROM parent_records WHERE page_id = ? AND revision_id = ? ORDER BY ordinal",
             (page_id, revision_id),
         ).fetchall()
