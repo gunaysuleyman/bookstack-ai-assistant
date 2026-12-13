@@ -517,7 +517,9 @@ EVIDENCE_JUDGE_INSTRUCTION = (
 LIBRARY_EVIDENCE_JUDGE_GUIDANCE = (
     " For library search, resolve needs from the original question before examining passages. "
     "Respect qualifiers such as after completion, role, document, count and location within a diagram. "
-    "When the question identifies a guide or workflow, identify the matching document titles before choosing passages. "
+    "When the question asks what a specific guide or workflow says, treat that source as part of the question. "
+    "If the supplied passages do not contain the matching document or workflow, use coverage none. "
+    "A link to the named document or the same fact in a different guide cannot substitute for the requested source. "
     "Compare their titles and headings using the original question's phase, role and qualifiers, including translations. "
     "Passages from a different workflow stage do not support the named stage, even if they repeat the same instruction. "
     "Accept equivalent wording across languages. For example, an instruction to run a check and make "
@@ -531,7 +533,9 @@ LIBRARY_EVIDENCE_JUDGE_GUIDANCE = (
     "a diagram question when they describe the requested figure and region. "
     "Use coverage none and an empty use_chunk_ids list if the passages only mention the same project, tool, or document. "
     "A related passage is partial evidence only if it answers at least part of the actual request or gives an actionable "
-    "contact or next step specifically for the unresolved need. The omission of a requested fact is not evidence about it. "
+    "contact or next step specifically for the unresolved need. A generic help link, document pointer, example from a "
+    "different guide, or statement that information is missing does not supply partial evidence. "
+    "The omission of a requested fact is not evidence about it. "
     "Also return partial_support_chunk_ids. For coverage partial, include only IDs that explicitly support a fact requested "
     "by the user or supply an actionable contact or next step specifically for the unresolved need. The same kind of fact "
     "from a different document, screenshot, stage or entity is not support. Omit IDs that only establish background or "
@@ -671,8 +675,11 @@ def parse_evidence_judgment(text: str, allowed_ids: set, *, require_partial_supp
     elif coverage is None:
         coverage = "partial" if unmet else "complete"
     elif coverage == "none":
-        # Selected chunks are, by the judge contract, useful evidence.
-        coverage = "partial"
+        if require_partial_support:
+            # Honor an explicit abstention even if the judge also lists related passages.
+            chunk_ids = []
+        else:
+            coverage = "partial"
     if require_partial_support and coverage == "partial":
         support = data.get("partial_support_chunk_ids", [])
         if not isinstance(support, list) or not all(isinstance(item, str) for item in support):

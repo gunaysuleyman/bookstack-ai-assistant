@@ -34,6 +34,13 @@ logger = logging.getLogger("AdaptiveEngine")
 _WORD = re.compile(r"\w+", re.UNICODE)
 _PAGE_CITATION = re.compile(r"(?:page_id=|page:)(-?\d+)")
 _EMAIL = re.compile(r"[\w.+-]+@[\w.-]+\.\w+")
+_NO_SUPPORTED_ANSWER = "__NO_SUPPORTED_ANSWER__"
+_DOCUMENT_INTRO = re.compile(
+    r"^(?:according\s+to|in|from|dans|selon)\b[^,]*\b(?:guide|manual|manuel|document)\b",
+    re.IGNORECASE,
+)
+_TURKISH_DOCUMENT_REFERENCE = re.compile(r"\b(?:kılavuzuna|rehberine|belgesine)\s+göre\b", re.IGNORECASE)
+_TITLE_QUALIFIER = re.compile(r"\b(?:[A-Z]{2,}|(?:19|20)\d{2})\b")
 _SCREENSHOT_REFERENCE = re.compile(
     r"\b(?:in|on|from)\b[^,.!?\n]{0,100}\bscreenshots?\b|"
     r"\b(?:what|which)\b[^.!?\n]{0,100}\bscreenshots?\s+(?:show|display|contain)s?\b|"
@@ -49,6 +56,18 @@ _IMAGE_SECTION = re.compile(r"^Image [0-9]+:")
 
 def _tokens(text: str) -> set:
     return {fold(token) for token in _WORD.findall(text or "") if len(token) >= 3}
+
+
+def _explicit_document_title_tokens(query: str) -> set:
+    # Use only literal identifiers from an explicit source clause. Topic words
+    # and translated descriptions still need the evidence judge.
+    lead, comma, _ = query.strip().partition(",")
+    if comma and _DOCUMENT_INTRO.match(lead):
+        return {fold(token) for token in _TITLE_QUALIFIER.findall(lead)}
+    reference = _TURKISH_DOCUMENT_REFERENCE.search(lead)
+    if reference:
+        return {fold(token) for token in _TITLE_QUALIFIER.findall(lead[:reference.start()])}
+    return set()
 
 
 def _without_contacts(text: str) -> str:
@@ -501,6 +520,12 @@ class AdaptiveEngine:
             recovery_query=query if first_ranked_page is not None and not screenshot_evidence else "",
             first_ranked_page=first_ranked_page,
         )
+        title_tokens = _explicit_document_title_tokens(query) if library_search else set()
+        if title_tokens:
+            candidates = [
+                item for item in candidates
+                if title_tokens <= set(_WORD.findall(fold(item.get("title") or "")))
+            ]
         if screenshot_evidence:
             # A request for content shown in a screenshot needs evidence from
             # the structured image index. Similar prose can contain an unrelated example.
@@ -646,6 +671,15 @@ class AdaptiveEngine:
             )
         if trace.get("ambiguity"):
             answer_instruction += " The evidence assessment found an ambiguity; distinguish the supported interpretation from the unresolved one."
+        if library_answer and selected and trace.get("judgment_valid"):
+            answer_instruction += (
+                " If the question asks what a specific guide or workflow says, answer only from that source. "
+                "A link to it or the same fact in a different guide does not establish what it says. "
+                "A generic contact or document pointer is not a substantive answer. "
+                f"If you can only report missing information, reply with {_NO_SUPPORTED_ANSWER} alone. "
+                "Use ordinary answer text for an explicitly documented negative, a supported part of the requested "
+                "answer, or a specific next action that helps resolve the question."
+            )
         try:
             second = self._invoke_llm(
                 answer_instruction,
@@ -662,6 +696,8 @@ class AdaptiveEngine:
             logger.warning("Answer model failed after tools")
             answer_text = ""
             stop_reason = "model_error"
+        if library_answer and answer_text.strip() == _NO_SUPPORTED_ANSWER:
+            answer_text = ""
         if answer_text and stop_reason != "budget":
             stop_reason = "retrieved"
         evidence_tokens = estimate_tokens("\n\n".join(item.text for item in selected))
