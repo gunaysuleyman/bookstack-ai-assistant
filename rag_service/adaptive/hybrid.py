@@ -3,6 +3,7 @@ import re
 from typing import Dict, Iterable, List, Optional, Sequence
 
 from adaptive.contracts import AuthorizationScope, RetrievalCandidate
+from adaptive.request_limits import remaining_request_seconds
 from adaptive.router import fold
 from adaptive.store import StateStore
 from adaptive.vector_index import VectorIndex
@@ -60,6 +61,7 @@ class HybridSearcher:
         except Exception:
             logger.warning("Vector search unavailable; using lexical search")
             vector_ids = []
+        remaining_request_seconds()
         lexical_ids = self._lexical_ranks(query, allowed, active_map, limit, bookstack_only=bookstack_only)
         hierarchy_ids = self._hierarchy_ranks(query, limit, allowed, active_map, bookstack_only=bookstack_only) if self.hierarchy_search else []
         fused = reciprocal_rank_fusion([vector_ids, lexical_ids, hierarchy_ids])
@@ -133,6 +135,7 @@ class HybridSearcher:
         batch_size = max(1, self.acl_batch)
         query_options = {"embedding": self.vectors.embed_query(query)} if len(allowed_list) > batch_size else {}
         for start in range(0, len(allowed_list), batch_size):
+            remaining_request_seconds()
             batch = allowed_list[start : start + batch_size]
             rows = self.vectors.query(query, fetch, where={"page_id": {"$in": batch}}, **query_options)
             ranked.extend(rows)

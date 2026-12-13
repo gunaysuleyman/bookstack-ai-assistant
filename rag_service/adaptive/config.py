@@ -62,6 +62,8 @@ class Settings:
     hierarchy_search: bool = False
     multi_query: bool = False
     visual_index: bool = False
+    max_active_searches: int = 0
+    max_queued_searches: int = 0
 
 
 def load_settings() -> Settings:
@@ -113,6 +115,8 @@ def load_settings() -> Settings:
         hierarchy_search=_flag("ADAPTIVE_HIERARCHY_SEARCH"),
         multi_query=_flag("ADAPTIVE_MULTI_QUERY"),
         visual_index=visual_index,
+        max_active_searches=max(0, int(os.getenv("RAG_MAX_ACTIVE_SEARCHES", "0"))),
+        max_queued_searches=max(0, int(os.getenv("RAG_MAX_QUEUED_SEARCHES", "0"))),
     )
 
 

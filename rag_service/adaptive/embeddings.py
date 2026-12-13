@@ -5,6 +5,8 @@ import re
 from typing import Dict, List
 
 import httpx
+
+from adaptive.request_limits import remaining_request_seconds
 from chromadb.api.types import Documents, EmbeddingFunction, Embeddings
 from chromadb.utils import embedding_functions
 
@@ -138,7 +140,7 @@ class GeminiEmbeddingFunction(EmbeddingFunction[Documents]):
             ]
         }
         try:
-            with httpx.Client(timeout=self.timeout_s, transport=self.transport) as client:
+            with httpx.Client(timeout=remaining_request_seconds(self.timeout_s), transport=self.transport) as client:
                 response = client.post(
                     url,
                     headers={"x-goog-api-key": self.api_key},
@@ -192,7 +194,7 @@ class OpenAIEmbeddingFunction(EmbeddingFunction[Documents]):
             raise RuntimeError("OPENAI_API_KEY is required for OpenAI embeddings")
 
         vectors = []
-        with httpx.Client(timeout=60.0, transport=self.transport) as client:
+        with httpx.Client(timeout=remaining_request_seconds(60.0), transport=self.transport) as client:
             for start in range(0, len(input), 32):
                 batch = [text if text and text.strip() else " " for text in input[start:start + 32]]
                 try:

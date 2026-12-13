@@ -3,9 +3,14 @@ import os
 import sqlite3
 import threading
 import time
+
+from adaptive.request_limits import RequestDeadlineExceeded, current_deadline, remaining_request_seconds
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from adaptive.contracts import AuthorizationScope, PageDocument, SyncJob
+
+
+_SQLITE_BUSY_MS = 5000
 
 
 def connect(path: str) -> sqlite3.Connection:
@@ -13,7 +18,7 @@ def connect(path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA busy_timeout=5000")
+    conn.execute(f"PRAGMA busy_timeout={_SQLITE_BUSY_MS}")
     return conn
 
 
@@ -47,15 +52,35 @@ class _LockedConnection:
         self._lock = lock
 
     def execute(self, *args, **kwargs):
-        with self._lock:
-            cursor = self._raw.execute(*args, **kwargs)
-            lastrowid = cursor.lastrowid
-            rowcount = cursor.rowcount
+        deadline = current_deadline()
+        if deadline is None:
+            with self._lock:
+                return self._snapshot(*args, **kwargs)
+        if not self._lock.acquire(timeout=remaining_request_seconds()):
+            raise RequestDeadlineExceeded("Search deadline exceeded waiting for SQLite")
+        try:
+            # sqlite3's progress callback is per connection, so install and clear it
+            # while holding the same lock used by every operation on this connection.
+            busy_ms = int(remaining_request_seconds(_SQLITE_BUSY_MS / 1000) * 1000)
+            if busy_ms < _SQLITE_BUSY_MS:
+                self._raw.execute(f"PRAGMA busy_timeout={busy_ms}")
+            self._raw.set_progress_handler(lambda: time.monotonic() >= deadline, 2000)
             try:
-                rows = cursor.fetchall()
+                return self._snapshot(*args, **kwargs)
             except sqlite3.Error:
-                rows = []
-            return _Snapshot(rows, rowcount, lastrowid)
+                remaining_request_seconds()
+                raise
+            finally:
+                self._raw.set_progress_handler(None, 0)
+                if busy_ms < _SQLITE_BUSY_MS:
+                    self._raw.execute(f"PRAGMA busy_timeout={_SQLITE_BUSY_MS}")
+        finally:
+            self._lock.release()
+
+    def _snapshot(self, *args, **kwargs):
+        cursor = self._raw.execute(*args, **kwargs)
+        rowcount, lastrowid = cursor.rowcount, cursor.lastrowid
+        return _Snapshot(cursor.fetchall(), rowcount, lastrowid)
 
     def executemany(self, *args, **kwargs):
         with self._lock:
@@ -295,7 +320,9 @@ class StateStore:
         if bookstack_only:
             filters.append("rowid > 0")
         if allowed is not None:
-            filters.append("rowid IN (SELECT value FROM json_each(?))")
+            # Keep FTS MATCH as the driving scan. A bare rowid IN lets SQLite
+            # choose repeated virtual-table lookups, one for each allowed page.
+            filters.append("CAST(rowid AS INTEGER) IN (SELECT value FROM json_each(?))")
             params.append(json.dumps(list(allowed)))
         rows = self.conn.execute(
             f"""
@@ -812,37 +839,19 @@ class StateStore:
             """
         ).fetchall()
 
-    def lexical_search(self, match: str, limit: int, page_ids: Optional[Sequence[int]] = None, *, bookstack_only: bool = False) -> List[sqlite3.Row]:
-        if not match or limit <= 0:
+    def lexical_search(
+        self, match: str, limit: int, page_ids: Optional[Sequence[int]] = None, *, bookstack_only: bool = False,
+    ) -> List[sqlite3.Row]:
+        if not match or limit <= 0 or (page_ids is not None and not page_ids):
             return []
-        if page_ids is not None and len(page_ids) == 0:
-            return []
-        if page_ids is None:
-            return self._lexical_query(match, limit, None, bookstack_only=bookstack_only)
-        found: List[sqlite3.Row] = []
-        ids = list(page_ids)
-        for start in range(0, len(ids), 200):
-            found.extend(self._lexical_query(match, limit, ids[start : start + 200]))
-        found.sort(key=lambda row: row["score"])
-        chosen = []
-        seen = set()
-        for row in found:
-            if row["chunk_id"] in seen:
-                continue
-            seen.add(row["chunk_id"])
-            chosen.append(row)
-            if len(chosen) >= limit:
-                break
-        return chosen
-
-    def _lexical_query(self, match: str, limit: int, page_ids: Optional[Sequence[int]], *, bookstack_only: bool = False) -> List[sqlite3.Row]:
-        acl_sql = " AND p.page_id > 0" if bookstack_only else ""
+        filters = ["chunks_fts MATCH ?"]
         params: List[Any] = [match]
+        if bookstack_only:
+            filters.append("p.page_id > 0")
         if page_ids is not None:
-            placeholders = ",".join("?" for _ in page_ids)
-            acl_sql = f" AND p.page_id IN ({placeholders})"
-            params.extend(int(page_id) for page_id in page_ids)
-        params.append(limit)
+            # One bound ACL set keeps the query count independent of library size.
+            filters.append("p.page_id IN (SELECT value FROM json_each(?))")
+            params.append(json.dumps([int(page_id) for page_id in page_ids]))
         return self.conn.execute(
             f"""
             SELECT chunks_fts.chunk_id AS chunk_id, chunks_fts.page_id AS page_id,
@@ -852,12 +861,11 @@ class StateStore:
               ON p.page_id = CAST(chunks_fts.page_id AS INTEGER)
              AND p.active_revision = chunks_fts.revision_id
              AND p.status = 'published'
-            WHERE chunks_fts MATCH ?
-            {acl_sql}
-            ORDER BY score
+            WHERE {" AND ".join(filters)}
+            ORDER BY score, chunks_fts.chunk_id
             LIMIT ?
             """,
-            params,
+            [*params, limit],
         ).fetchall()
 
     def relabel_book(self, book_id: int, book_name: str, shelf_names: Sequence[str]) -> int:

@@ -8,6 +8,8 @@ from typing import Any, Callable, Dict, List, Optional
 
 import httpx
 
+from adaptive.request_limits import remaining_request_seconds
+
 logger = logging.getLogger("RAGProvider")
 
 # USD per 1,000,000 tokens. Stored on each turn so a later model change does not rewrite history.
@@ -196,7 +198,7 @@ def complete_llm(
                     api_key=key,
                     system_instruction=system_instruction,
                     user_prompt=user_prompt,
-                    timeout_s=timeout_s,
+                    timeout_s=remaining_request_seconds(timeout_s),
                     transport=transport,
                     contents=contents,
                     tools=tools,
@@ -229,7 +231,7 @@ def complete_llm(
                 logger.warning("LLM %s failed status=%s attempt=%s", model_name, status, retry)
                 if status not in RETRY_STATUSES or retry >= max_retries:
                     break
-                sleeper(min(2.0, 0.2 * (2**retry)))
+                sleeper(remaining_request_seconds(min(2.0, 0.2 * (2**retry))))
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 logger.warning(
                     "LLM %s transport error attempt=%s: %s",
@@ -239,7 +241,7 @@ def complete_llm(
                 )
                 if retry >= max_retries:
                     break
-                sleeper(min(2.0, 0.2 * (2**retry)))
+                sleeper(remaining_request_seconds(min(2.0, 0.2 * (2**retry))))
     raise RuntimeError(f"LLM call failed for {purpose}") from None
 
 

@@ -20,6 +20,9 @@ from adaptive.embeddings import build_embedding
 from adaptive.engine import AdaptiveEngine
 from adaptive.indexer import Indexer
 from adaptive.jobs import apply_page_job
+from adaptive.request_limits import (
+    RequestDeadlineExceeded, SearchAdmission, SearchQueueFull, bind_request_deadline, remaining_request_seconds,
+)
 from adaptive.sources import DocumentId, SourceAdapter, SourceDocument, SourceGrant
 from adaptive.store import StateStore
 from adaptive.vector_index import VectorIndex
@@ -32,18 +35,16 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("RAGService")
 
 settings = load_settings()
+search_admission = (
+    SearchAdmission(settings.max_active_searches, settings.max_queued_searches)
+    if settings.mode == "on" and settings.max_active_searches else None
+)
 app = FastAPI(
     title="BookStack AI / RAG Service",
     version="1.1.0",
     description="Permission-bounded RAG for BookStack",
 )
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+
 
 rag_engine = RAGEngine()
 sync_engine = BookStackSync(rag_engine)
@@ -364,6 +365,52 @@ def _save_scope(scope: AuthorizationScope):
     scope_ref = hashlib.sha256(os.urandom(32)).hexdigest()
     state_store.save_scope(scope_ref, scope)
     return {"scope_ref": scope_ref, "expires_at": scope.expires_at}
+
+
+@app.middleware("http")
+async def limit_adaptive_search(request: Request, call_next):
+    if search_admission is None or request.method != "POST":
+        return await call_next(request)
+    path = request.scope["path"]
+    root_path = request.scope.get("root_path", "").rstrip("/")
+    if root_path and path.startswith(root_path + "/"):
+        path = path[len(root_path):]
+    if path != "/api/ai-search":
+        return await call_next(request)
+    entered = time.monotonic()
+    queue_ms = None
+    with bind_request_deadline(entered + settings.request_deadline_s):
+        try:
+            async with search_admission.slot():
+                queue_ms = (time.monotonic() - entered) * 1000
+                remaining_request_seconds()
+                response = await call_next(request)
+                remaining_request_seconds()
+        except SearchQueueFull:
+            return JSONResponse(
+                {"detail": "Search is busy. Please retry shortly."}, status_code=503, headers={"Retry-After": "2"},
+            )
+        except RequestDeadlineExceeded:
+            if queue_ms is None:
+                queue_ms = (time.monotonic() - entered) * 1000
+            response = JSONResponse({"detail": "Search deadline exceeded. Please retry."}, status_code=504)
+    if queue_ms is not None:
+        response.headers["X-RAG-Queue-Ms"] = f"{queue_ms:.1f}"
+    return response
+
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.exception_handler(RequestDeadlineExceeded)
+async def search_deadline_handler(_request: Request, _exc: RequestDeadlineExceeded):
+    return JSONResponse({"detail": "Search deadline exceeded. Please retry."}, status_code=504)
 
 
 @app.post("/api/ai-search")

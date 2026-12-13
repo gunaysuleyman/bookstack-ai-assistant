@@ -1039,6 +1039,12 @@
           if (response.status === 401 || response.status === 403) {
             throw new Error("Oturum veya yetki doğrulanamadı. Sayfayı yenileyip tekrar deneyin.");
           }
+          if (response.status === 503) {
+            throw new Error("Asistan şu anda yoğun. Birkaç saniye sonra tekrar deneyin.");
+          }
+          if (response.status === 504) {
+            throw new Error("Yanıt süresi doldu. Lütfen tekrar deneyin.");
+          }
           if (!response.ok) {
             throw new Error(`Service Error (${response.status})`);
           }
@@ -1099,7 +1105,10 @@
         } catch (err) {
           chatHistory.pop(); // Remove pending user message on error
           sessionTurnCount = Math.max(0, sessionTurnCount - 1);
-          loadingMsg.innerHTML = `<span style="color: #ef4444;">⚠️ ${err.message}. Ensure RAG service is running.</span>`;
+          const warning = document.createElement("span");
+          warning.style.color = "#ef4444";
+          warning.textContent = `⚠️ ${err.message}`;
+          loadingMsg.replaceChildren(warning);
         } finally {
           sendBtn.disabled = false;
           msgArea.scrollTop = msgArea.scrollHeight;

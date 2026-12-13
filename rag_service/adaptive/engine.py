@@ -8,6 +8,7 @@ from adaptive.contracts import AuthorizationScope, EvidenceAssessment, QueryPlan
 from adaptive.hybrid import HybridSearcher, dedupe_candidates, rank_candidates
 from adaptive.packer import pack_context
 from adaptive.provider import BudgetExhausted, CallBudget, FunctionCall, bind_budget, function_response_content, remaining_model_calls
+from adaptive.request_limits import remaining_request_seconds
 from adaptive.router import fold, route_query
 from adaptive.store import StateStore
 from adaptive.tokenizer import estimate_tokens
@@ -116,7 +117,8 @@ class AdaptiveEngine:
         history: Optional[List[dict]] = None,
         diagnostics: bool = False,
     ) -> dict:
-        budget = CallBudget(self.settings.max_model_calls, self.settings.request_deadline_s, now=self._clock)
+        deadline_s = remaining_request_seconds(self.settings.request_deadline_s)
+        budget = CallBudget(self.settings.max_model_calls, deadline_s, now=self._clock)
         with bind_budget(budget):
             return self._answer_bound(query, scope, current_page, history, diagnostics, budget)
 
