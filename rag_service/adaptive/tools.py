@@ -322,7 +322,7 @@ def allowed_page_ids(scope: AuthorizationScope) -> Optional[List[int]]:
 def serialize_passages(selected: List[RetrievalCandidate], max_tokens: int = 220) -> List[Dict[str, Any]]:
     rows = []
     for item in selected:
-        text = truncate_markdown(item.text or "", max_tokens)
+        text = truncate_markdown(_compact_markdown_table(item.text or ""), max_tokens)
         rows.append(
             {
                 "chunk_id": item.chunk_id,
@@ -514,11 +514,15 @@ EVIDENCE_JUDGE_INSTRUCTION = (
 LIBRARY_EVIDENCE_JUDGE_GUIDANCE = (
     " For library search, resolve needs from the original question before examining passages. "
     "Respect qualifiers such as after completion, role, document, count and location within a diagram. "
-    "Prefer the document whose title matches the question and the exact stage over near-duplicate procedures. "
-    "Use the title and heading to identify the workflow and the passage body to verify the fact. "
+    "When the question identifies a guide or workflow, identify the matching document titles before choosing passages. "
+    "Compare their titles and headings using the original question's phase, role and qualifiers, including translations. "
+    "Passages from a different workflow stage do not support the named stage, even if they repeat the same instruction. "
     "Accept equivalent wording across languages. For example, an instruction to run a check and make "
     "corrections supplies the check that precedes those corrections. "
     "Before marking coverage complete, locate explicit supporting words in the selected passages for every original need. "
+    "For table questions, match the requested subject's row with the requested column. If table_rows is provided, "
+    "each object maps that row's column labels to its cells. An explicit No in the requested cell is direct evidence "
+    "for a negative answer and counts as complete coverage when the question only asks yes/no. A blank cell does not. "
     "List distinct requested facts as distinct needs, and list each uncovered need once in unmet_needs using the same wording. "
     "For an exact list, compare every requested item with the selected passages. OCR and structured visual text can support "
     "a diagram question when they describe the requested figure and region. "
@@ -548,6 +552,40 @@ def _jaccard(left: str, right: str) -> float:
     return len(a & b) / len(a | b)
 
 
+def _markdown_table_cells(text: str) -> List[List[str]]:
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if len(lines) < 3 or any(not line.startswith("|") or not line.endswith("|") for line in lines):
+        return []
+    cells = [
+        [cell.strip() for cell in re.split(r"(?<!\\)\|", line[1:-1])]
+        for line in lines
+    ]
+    if (
+        len(cells[0]) < 2 or any(len(row) != len(cells[0]) for row in cells[1:])
+        or any(not re.fullmatch(r":?-{3,}:?", cell) for cell in cells[1])
+    ):
+        return []
+    return cells
+
+
+def _compact_markdown_table(text: str) -> str:
+    cells = _markdown_table_cells(text)
+    if not cells:
+        return text
+    cells[1] = [re.sub(r"-{3,}", "---", cell) for cell in cells[1]]
+    return "\n".join("| " + " | ".join(row) + " |" for row in cells)
+
+
+def _markdown_table_rows(text: str) -> List[Dict[str, str]]:
+    cells = _markdown_table_cells(text)
+    if not cells:
+        return []
+    headers = [cell.strip("*_ ") for cell in cells[0]]
+    if not all(headers) or len(set(headers)) != len(headers):
+        return []
+    return [dict(zip(headers, row)) for row in cells[2:]]
+
+
 def evidence_judge_prompt(
     question: str,
     budget: int,
@@ -565,13 +603,16 @@ def evidence_judge_prompt(
         lines.append("SEARCH QUERIES:\n" + "\n".join(item for item in search_queries if item))
     lines.extend([f"PASSAGE_BUDGET:\n{budget}", "PASSAGES:"])
     for item in passages:
+        body = item.get("text") or ""
+        table_rows = _markdown_table_rows(body) if include_metadata else []
         lines.append(
             json.dumps(
                 {
                     "chunk_id": item.get("chunk_id"),
                     "page_id": item.get("page_id"),
                     **({"title": item.get("title", ""), "heading": item.get("heading", "")} if include_metadata else {}),
-                    "text": item.get("text") or "",
+                    "text": body,
+                    **({"table_rows": table_rows} if table_rows else {}),
                 },
                 ensure_ascii=False,
             )
@@ -677,7 +718,8 @@ def trace_stage(stage: str, query: str, passages: List[dict], store) -> dict:
 
 
 def _verified_passage(row, state, max_tokens: int = 220) -> Optional[Dict[str, Any]]:
-    body = str(row["body"] or "")
+    # Normalize only table formatting on the verified revision before clipping.
+    body = _compact_markdown_table(str(row["body"] or ""))
     text = truncate_markdown(body, max_tokens)
     if not text or text not in body:
         return None

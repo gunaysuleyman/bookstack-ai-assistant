@@ -182,6 +182,8 @@ class AdaptiveEngine:
                 "For multilingual questions, use English equivalents for technical terms when the guides are likely "
                 "written in English. Keep the document name and exact project or product identifiers. "
                 "Preserve the subject, requested operation, visual type and phase, including words meaning after or before. "
+                "Translate a named workflow stage using its documentation term (such as verification or final check), "
+                "without generalizing it to a synonym or adding a different stage. "
                 "Leave out question framing and requested answer counts."
             )
         tool_declarations = gemini_tools(include_current_page=has_current_page)
@@ -621,6 +623,7 @@ class AdaptiveEngine:
             answer_instruction += (
                 " Inspect the original question and the selected passage text before answering. "
                 "For a procedure, match the exact stage and objects in the question. "
+                "For a table, match the named row with the requested column. An explicit negative cell answers a yes/no question. "
                 "For each requested action, verify that a passage explicitly states that action at that stage. "
                 "Preserve exact verbs and named objects, translating them faithfully when needed. "
                 "Do not replace a missing action with a nearby setup, review, handoff, or related action. "
