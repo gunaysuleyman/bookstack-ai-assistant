@@ -515,6 +515,9 @@ LIBRARY_EVIDENCE_JUDGE_GUIDANCE = (
     " For library search, resolve needs from the original question before examining passages. "
     "Respect qualifiers such as after completion, role, document, count and location within a diagram. "
     "Prefer the document whose title matches the question and the exact stage over near-duplicate procedures. "
+    "Use the title and heading to identify the workflow and the passage body to verify the fact. "
+    "Accept equivalent wording across languages. For example, an instruction to run a check and make "
+    "corrections supplies the check that precedes those corrections. "
     "Before marking coverage complete, locate explicit supporting words in the selected passages for every original need. "
     "List distinct requested facts as distinct needs, and list each uncovered need once in unmet_needs using the same wording. "
     "For an exact list, compare every requested item with the selected passages. OCR and structured visual text can support "
@@ -527,7 +530,9 @@ LIBRARY_EVIDENCE_JUDGE_GUIDANCE = (
     "from a different document, screenshot, stage or entity is not support. Omit IDs that only establish background or "
     "repeat a term, even if they are in use_chunk_ids. Otherwise return an empty list. "
     "If another search is needed, use terms distinct from prior search queries. Keep discriminating names and use synonyms for "
-    "the missing fact, phase or figure."
+    "the missing fact, phase or figure. Search for how the document would state the missing fact, "
+    "such as a step name or a phrase introducing an identifier. Use plain terms in the language "
+    "of the matching passages, without URLs or search operators."
 )
 
 
@@ -762,9 +767,27 @@ def _page_passages(registry: "ToolRegistry", page_id: int, scope: AuthorizationS
     return passages
 
 
+def _followup_page(query: str, initial: List[dict], followup: List[dict]) -> Optional[int]:
+    if not initial or not followup:
+        return None
+    query_words = set(_TOKEN.findall(fold(query)))
+    followup_pages = {item["page_id"] for item in followup}
+    title_matches = set()
+    for passage in initial:
+        page_id = passage["page_id"]
+        title_words = set(_TOKEN.findall(fold(passage.get("title") or "")))
+        if page_id in followup_pages and len(title_words) >= 3 and title_words <= query_words:
+            title_matches.add(page_id)
+    if len(title_matches) == 1:
+        return title_matches.pop()
+    if initial[0]["page_id"] == followup[0]["page_id"]:
+        return initial[0]["page_id"]
+    return None
+
+
 def collect_evidence_candidates(
     registry: "ToolRegistry", steps: List[dict], scope: AuthorizationScope, limit: int = 8,
-    *, balance_searches: bool = False,
+    *, balance_searches: bool = False, recovery_query: str = "",
 ) -> List[dict]:
     doc_steps = [step for step in steps if step.get("name") in SEARCH_TOOL_NAMES and (step.get("payload") or {}).get("ok")]
     chosen: List[dict] = []
@@ -823,6 +846,28 @@ def collect_evidence_candidates(
     # a directly retrieved answer-bearing passage is still waiting.
     for passage in anchors:
         add(passage, force=True)
+    if balance_searches and recovery_query and len(doc_steps) == 2:
+        initial, followup = (step["payload"].get("passages") or [] for step in doc_steps)
+        lead_page = _followup_page(recovery_query, initial, followup)
+        if lead_page is not None:
+            # Interleaving can fill the budget before reaching new hits from
+            # the named document or the page that led both searches.
+            initial_ids = {item["chunk_id"] for item in initial}
+            new_hits = [
+                item for item in followup
+                if item["page_id"] == lead_page and item["chunk_id"] not in initial_ids
+            ]
+            for passage in new_hits[:min(2, limit // 4)]:
+                add(passage, force=True)
+            # A second search can still miss a section of a short document.
+            # Only inspect the entire page when at least three slots remain
+            # available for competing pages in the ranked results below.
+            page_passages = _page_passages(registry, lead_page, scope)
+            lead_ids = {item["chunk_id"] for item in page_passages}
+            other_ids = {item["chunk_id"] for item in chosen} - lead_ids
+            if len(lead_ids) <= limit - 3 and len(lead_ids) + len(other_ids) <= limit:
+                for passage in page_passages:
+                    add(passage, force=True)
     for passage in retrieved:
         if reserved_tail is not None and len(chosen) >= limit - 1:
             break

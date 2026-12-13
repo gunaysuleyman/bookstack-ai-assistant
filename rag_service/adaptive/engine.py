@@ -436,7 +436,8 @@ class AdaptiveEngine:
                         step["payload"].pop("evidence_gaps", None)
                         step["payload"].pop("separate_pages", None)
                     expanded = self._judge_searches(
-                        query, [*searches, followup_step], [*payloads, followup], scope, history_text, retry_invalid=False,
+                        query, [*searches, followup_step], [*payloads, followup], scope, history_text,
+                        retry_invalid=False, recover_page=True,
                     )
                     if expanded["judgment_valid"] and (expanded["final_chunk_ids"] or not trace["final_chunk_ids"]):
                         trace = expanded
@@ -482,18 +483,18 @@ class AdaptiveEngine:
 
     def _judge_searches(
         self, query: str, searches: List[dict], payloads: List[dict], scope, history_text: str = "",
-        *, retry_invalid: bool = True,
+        *, retry_invalid: bool = True, recover_page: bool = False,
     ) -> dict:
         library_search = self.settings.multi_query and any(step["name"] == "document_search" for step in searches)
-        candidates = collect_evidence_candidates(
-            self.tools, searches, scope, limit=self._judge_candidate_limit() if library_search else 8,
-            balance_searches=library_search,
-        )
         normalized_query = fold(query).replace("ı", "i")
         screenshot_evidence = (
             library_search and self.settings.visual_index
             and _SCREENSHOT_REFERENCE.search(normalized_query)
             and not _SCREENSHOT_CREATION.search(normalized_query)
+        )
+        candidates = collect_evidence_candidates(
+            self.tools, searches, scope, limit=self._judge_candidate_limit() if library_search else 8,
+            balance_searches=library_search, recovery_query=query if recover_page and not screenshot_evidence else "",
         )
         if screenshot_evidence:
             # A request for content shown in a screenshot needs evidence from
@@ -533,10 +534,17 @@ class AdaptiveEngine:
                         "and leave both evidence ID lists empty."
                     )
                 if attempt:
-                    instruction += " The previous result could not be parsed. Return the requested JSON object only."
+                    if judgment is None:
+                        instruction += " The previous result could not be parsed. Return the requested JSON object only."
+                    else:
+                        instruction += (
+                            " Recheck each passage for direct evidence. Read headings and nearby bullets together "
+                            "to identify the procedure stage. Match translations and equivalent temporal wording. "
+                            "Keep coverage none if the requested fact remains unsupported."
+                        )
                 try:
                     judged = self._invoke_llm(instruction, prompt, "evidence_judge")
-                    judgment = parse_evidence_judgment(
+                    parsed = parse_evidence_judgment(
                         getattr(judged, "text", "") or "", allowed_ids, require_partial_support=library_search,
                     )
                 except BudgetExhausted:
@@ -544,7 +552,13 @@ class AdaptiveEngine:
                 except Exception:
                     logger.warning("Evidence judgment failed")
                     break
-                if judgment is not None:
+                if parsed is None:
+                    continue
+                judgment = parsed
+                if not (
+                    library_search and not screenshot_evidence
+                    and judgment["coverage"] == "none" and not judgment["followup_query"]
+                ):
                     break
         return focus_retrieved_evidence(
             self.tools,
