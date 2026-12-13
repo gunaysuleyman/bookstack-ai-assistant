@@ -767,7 +767,9 @@ def _page_passages(registry: "ToolRegistry", page_id: int, scope: AuthorizationS
     return passages
 
 
-def _followup_page(query: str, initial: List[dict], followup: List[dict]) -> Optional[int]:
+def _followup_page(
+    query: str, initial: List[dict], followup: List[dict], first_ranked_page: Optional[int],
+) -> Optional[int]:
     if not initial or not followup:
         return None
     query_words = set(_TOKEN.findall(fold(query)))
@@ -780,14 +782,14 @@ def _followup_page(query: str, initial: List[dict], followup: List[dict]) -> Opt
             title_matches.add(page_id)
     if len(title_matches) == 1:
         return title_matches.pop()
-    if initial[0]["page_id"] == followup[0]["page_id"]:
-        return initial[0]["page_id"]
+    if first_ranked_page == followup[0]["page_id"]:
+        return first_ranked_page
     return None
 
 
 def collect_evidence_candidates(
     registry: "ToolRegistry", steps: List[dict], scope: AuthorizationScope, limit: int = 8,
-    *, balance_searches: bool = False, recovery_query: str = "",
+    *, balance_searches: bool = False, recovery_query: str = "", first_ranked_page: Optional[int] = None,
 ) -> List[dict]:
     doc_steps = [step for step in steps if step.get("name") in SEARCH_TOOL_NAMES and (step.get("payload") or {}).get("ok")]
     chosen: List[dict] = []
@@ -848,7 +850,7 @@ def collect_evidence_candidates(
         add(passage, force=True)
     if balance_searches and recovery_query and len(doc_steps) == 2:
         initial, followup = (step["payload"].get("passages") or [] for step in doc_steps)
-        lead_page = _followup_page(recovery_query, initial, followup)
+        lead_page = _followup_page(recovery_query, initial, followup, first_ranked_page)
         if lead_page is not None:
             # Interleaving can fill the budget before reaching new hits from
             # the named document or the page that led both searches.

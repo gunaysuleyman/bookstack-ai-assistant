@@ -437,7 +437,8 @@ class AdaptiveEngine:
                         step["payload"].pop("separate_pages", None)
                     expanded = self._judge_searches(
                         query, [*searches, followup_step], [*payloads, followup], scope, history_text,
-                        retry_invalid=False, recover_page=True,
+                        retry_invalid=False,
+                        first_ranked_page=original_passages[0][0]["page_id"] if original_passages[0] else None,
                     )
                     if expanded["judgment_valid"] and (expanded["final_chunk_ids"] or not trace["final_chunk_ids"]):
                         trace = expanded
@@ -483,7 +484,7 @@ class AdaptiveEngine:
 
     def _judge_searches(
         self, query: str, searches: List[dict], payloads: List[dict], scope, history_text: str = "",
-        *, retry_invalid: bool = True, recover_page: bool = False,
+        *, retry_invalid: bool = True, first_ranked_page: Optional[int] = None,
     ) -> dict:
         library_search = self.settings.multi_query and any(step["name"] == "document_search" for step in searches)
         normalized_query = fold(query).replace("ı", "i")
@@ -494,7 +495,9 @@ class AdaptiveEngine:
         )
         candidates = collect_evidence_candidates(
             self.tools, searches, scope, limit=self._judge_candidate_limit() if library_search else 8,
-            balance_searches=library_search, recovery_query=query if recover_page and not screenshot_evidence else "",
+            balance_searches=library_search,
+            recovery_query=query if first_ranked_page is not None and not screenshot_evidence else "",
+            first_ranked_page=first_ranked_page,
         )
         if screenshot_evidence:
             # A request for content shown in a screenshot needs evidence from
