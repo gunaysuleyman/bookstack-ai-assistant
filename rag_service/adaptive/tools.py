@@ -319,7 +319,10 @@ def allowed_page_ids(scope: AuthorizationScope) -> Optional[List[int]]:
     return list(scope.allowed_page_ids or [])
 
 
-def serialize_passages(selected: List[RetrievalCandidate], max_tokens: int = 220) -> List[Dict[str, Any]]:
+_PASSAGE_TOKEN_LIMIT = 220
+
+
+def serialize_passages(selected: List[RetrievalCandidate], max_tokens: int = _PASSAGE_TOKEN_LIMIT) -> List[Dict[str, Any]]:
     rows = []
     for item in selected:
         text = truncate_markdown(_compact_markdown_table(item.text or ""), max_tokens)
@@ -553,17 +556,19 @@ def _jaccard(left: str, right: str) -> float:
 
 
 def _markdown_table_cells(text: str) -> List[List[str]]:
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    lines = [line.strip() for line in text.strip().splitlines()]
     if len(lines) < 3 or any(not line.startswith("|") or not line.endswith("|") for line in lines):
         return []
     cells = [
         [cell.strip() for cell in re.split(r"(?<!\\)\|", line[1:-1])]
         for line in lines
     ]
-    if (
-        len(cells[0]) < 2 or any(len(row) != len(cells[0]) for row in cells[1:])
-        or any(not re.fullmatch(r":?-{3,}:?", cell) for cell in cells[1])
-    ):
+    separator = re.compile(r":?-{3,}:?")
+    if len(cells[0]) < 2 or any(len(row) != len(cells[0]) for row in cells[1:]):
+        return []
+    if not all(separator.fullmatch(cell) for cell in cells[1]):
+        return []
+    if any(all(separator.fullmatch(cell) for cell in row) for row in cells[2:]):
         return []
     return cells
 
@@ -605,6 +610,8 @@ def evidence_judge_prompt(
     for item in passages:
         body = item.get("text") or ""
         table_rows = _markdown_table_rows(body) if include_metadata else []
+        if table_rows and estimate_tokens(body + "\n" + json.dumps(table_rows, ensure_ascii=False)) > _PASSAGE_TOKEN_LIMIT:
+            table_rows = []
         lines.append(
             json.dumps(
                 {
@@ -717,7 +724,7 @@ def trace_stage(stage: str, query: str, passages: List[dict], store) -> dict:
     }
 
 
-def _verified_passage(row, state, max_tokens: int = 220) -> Optional[Dict[str, Any]]:
+def _verified_passage(row, state, max_tokens: int = _PASSAGE_TOKEN_LIMIT) -> Optional[Dict[str, Any]]:
     # Normalize only table formatting on the verified revision before clipping.
     body = _compact_markdown_table(str(row["body"] or ""))
     text = truncate_markdown(body, max_tokens)
