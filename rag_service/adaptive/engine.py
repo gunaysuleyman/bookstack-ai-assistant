@@ -36,9 +36,11 @@ _PAGE_CITATION = re.compile(r"(?:page_id=|page:)(-?\d+)")
 _EMAIL = re.compile(r"[\w.+-]+@[\w.-]+\.\w+")
 _NO_SUPPORTED_ANSWER = "__NO_SUPPORTED_ANSWER__"
 _DOCUMENT_INTRO = re.compile(
-    r"^(?:according\s+to|in|from|dans|selon)\b[^,]*\b(?:guide|manual|manuel|document)\b",
+    r"^(?:according\s+to|in|from|dans|selon)\b",
     re.IGNORECASE,
 )
+_DOCUMENT_NOUN = re.compile(r"\b(?:guide|manual|manuel|document)\b", re.IGNORECASE)
+_DOCUMENT_COORDINATION = re.compile(r"\b(?:and|or|et|ou|ve|veya)\b|[&;]", re.IGNORECASE)
 _TURKISH_DOCUMENT_REFERENCE = re.compile(r"\b(?:kılavuzuna|rehberine|belgesine)\s+göre\b", re.IGNORECASE)
 _TITLE_QUALIFIER = re.compile(r"\b(?:[A-Z]{2,}|(?:19|20)\d{2})\b")
 _SCREENSHOT_REFERENCE = re.compile(
@@ -62,10 +64,11 @@ def _explicit_document_title_tokens(query: str) -> set:
     # Use only literal identifiers from an explicit source clause. Topic words
     # and translated descriptions still need the evidence judge.
     lead, comma, _ = query.strip().partition(",")
-    if comma and _DOCUMENT_INTRO.match(lead):
+    mentions = list(_DOCUMENT_NOUN.finditer(lead)) if comma and _DOCUMENT_INTRO.match(lead) else []
+    if len(mentions) == 1 and not _DOCUMENT_COORDINATION.search(lead[mentions[0].end():]):
         return {fold(token) for token in _TITLE_QUALIFIER.findall(lead)}
     reference = _TURKISH_DOCUMENT_REFERENCE.search(lead)
-    if reference:
+    if reference and not _DOCUMENT_COORDINATION.search(lead[:reference.start()]):
         return {fold(token) for token in _TITLE_QUALIFIER.findall(lead[:reference.start()])}
     return set()
 
