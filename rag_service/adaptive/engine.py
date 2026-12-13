@@ -64,11 +64,13 @@ def _explicit_document_title_tokens(query: str) -> set:
     # Use only literal identifiers from an explicit source clause. Topic words
     # and translated descriptions still need the evidence judge.
     lead, comma, _ = query.strip().partition(",")
-    mentions = list(_DOCUMENT_NOUN.finditer(lead)) if comma and _DOCUMENT_INTRO.match(lead) else []
-    if len(mentions) == 1 and not _DOCUMENT_COORDINATION.search(lead[mentions[0].end():]):
+    mentions_with_codes = [part for part in _DOCUMENT_COORDINATION.split(lead) if _TITLE_QUALIFIER.search(part)]
+    if lead.isupper() or len(mentions_with_codes) > 1:
+        return set()
+    if comma and _DOCUMENT_INTRO.match(lead) and len(_DOCUMENT_NOUN.findall(lead)) == 1:
         return {fold(token) for token in _TITLE_QUALIFIER.findall(lead)}
     reference = _TURKISH_DOCUMENT_REFERENCE.search(lead)
-    if reference and not _DOCUMENT_COORDINATION.search(lead[:reference.start()]):
+    if reference:
         return {fold(token) for token in _TITLE_QUALIFIER.findall(lead[:reference.start()])}
     return set()
 
