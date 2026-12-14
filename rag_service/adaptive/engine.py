@@ -43,6 +43,8 @@ _DOCUMENT_NOUN = re.compile(r"\b(?:guide|manual|manuel|document)\b", re.IGNORECA
 _DOCUMENT_COORDINATION = re.compile(r"\b(?:and|or|et|ou|ve|veya)\b|[&;]", re.IGNORECASE)
 _TURKISH_DOCUMENT_REFERENCE = re.compile(r"\b(?:kılavuzuna|rehberine|belgesine)\s+göre\b", re.IGNORECASE)
 _TITLE_QUALIFIER = re.compile(r"\b(?:[A-Z]{2,}|(?:19|20)\d{2})\b")
+_TITLE_CONNECTORS = frozenset({"a", "an", "de", "des", "du", "for", "in", "of", "the", "to"})
+_ANAPHORIC_DOCUMENT = re.compile(r"\b(?:the|this|that|le|ce)\s+(?:guide|manual|manuel|document)\b", re.IGNORECASE)
 _SCREENSHOT_REFERENCE = re.compile(
     r"\b(?:in|on|from)\b[^,.!?\n]{0,100}\bscreenshots?\b|"
     r"\b(?:what|which)\b[^.!?\n]{0,100}\bscreenshots?\s+(?:show|display|contain)s?\b|"
@@ -73,6 +75,23 @@ def _explicit_document_title_tokens(query: str) -> set:
     if reference:
         return {fold(token) for token in _TITLE_QUALIFIER.findall(lead[:reference.start()])}
     return set()
+
+
+def _literal_title_reference(query: str) -> tuple[str, ...]:
+    # A title in a source clause is distinct from a natural-language description.
+    lead, comma, question = query.strip().partition(",")
+    intro = _DOCUMENT_INTRO.match(lead)
+    if not comma or not intro or not _ANAPHORIC_DOCUMENT.search(question):
+        return ()
+    if lead.isupper() or _DOCUMENT_COORDINATION.search(lead):
+        return ()
+    name = lead[intro.end():].strip()
+    words = _WORD.findall(name)
+    if _DOCUMENT_NOUN.search(name) or sum(word[0].isupper() for word in words) < 3:
+        return ()
+    if any(not word[0].isupper() and not word.isdecimal() and word not in _TITLE_CONNECTORS for word in words):
+        return ()
+    return tuple(_WORD.findall(fold(name)))
 
 
 def _without_contacts(text: str) -> str:
@@ -525,8 +544,14 @@ class AdaptiveEngine:
             recovery_query=query if first_ranked_page is not None and not screenshot_evidence else "",
             first_ranked_page=first_ranked_page,
         )
-        title_tokens = _explicit_document_title_tokens(query) if library_search else set()
-        if title_tokens:
+        literal_title = _literal_title_reference(query) if library_search else ()
+        title_tokens = _explicit_document_title_tokens(query) if library_search and not literal_title else set()
+        if literal_title:
+            candidates = [
+                item for item in candidates
+                if literal_title == tuple(_WORD.findall(fold(item.get("title") or "")))
+            ]
+        elif title_tokens:
             candidates = [
                 item for item in candidates
                 if title_tokens <= set(_WORD.findall(fold(item.get("title") or "")))
