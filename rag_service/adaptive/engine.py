@@ -77,6 +77,11 @@ def _explicit_document_title_tokens(query: str) -> set:
     return set()
 
 
+def _literal_title_words(title: str) -> tuple[str, ...]:
+    words = tuple(_WORD.findall(fold(title)))
+    return words[1:] if words[:1] == ("the",) else words
+
+
 def _literal_title_reference(query: str) -> tuple[str, ...]:
     # A title in a source clause is distinct from a natural-language description.
     lead, comma, question = query.strip().partition(",")
@@ -89,9 +94,11 @@ def _literal_title_reference(query: str) -> tuple[str, ...]:
     words = _WORD.findall(name)
     if _DOCUMENT_NOUN.search(name) or sum(word[0].isupper() for word in words) < 3:
         return ()
+    if not any(len(word) >= 2 and word.isupper() for word in words):
+        return ()
     if any(not word[0].isupper() and not word.isdecimal() and word not in _TITLE_CONNECTORS for word in words):
         return ()
-    return tuple(_WORD.findall(fold(name)))
+    return _literal_title_words(name)
 
 
 def _without_contacts(text: str) -> str:
@@ -549,7 +556,7 @@ class AdaptiveEngine:
         if literal_title:
             candidates = [
                 item for item in candidates
-                if literal_title == tuple(_WORD.findall(fold(item.get("title") or "")))
+                if literal_title == _literal_title_words(item.get("title") or "")
             ]
         elif title_tokens:
             candidates = [
