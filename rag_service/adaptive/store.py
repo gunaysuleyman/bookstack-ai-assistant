@@ -556,6 +556,23 @@ class StateStore:
         ).fetchall()
         return [int(row["page_id"]) for row in rows]
 
+    def published_page_titles(
+        self, allowed: Optional[Sequence[int]], *, bookstack_only: bool = False,
+    ) -> List[tuple[int, str]]:
+        if allowed == []:
+            return []
+        filters = ["status = 'published'", "active_revision IS NOT NULL", "title IS NOT NULL"]
+        params = []
+        if bookstack_only:
+            filters.append("page_id > 0")
+        if allowed is not None:
+            filters.append("page_id IN (SELECT value FROM json_each(?))")
+            params.append(json.dumps(list(allowed)))
+        rows = self._read_conn.execute(
+            f"SELECT page_id, title FROM page_state WHERE {' AND '.join(filters)}", params,
+        ).fetchall()
+        return [(int(row["page_id"]), str(row["title"])) for row in rows]
+
     def allocate_source_id(self, source: str, external_id: str) -> int:
         with self.transaction():
             existing = self.source_page_id(source, external_id)

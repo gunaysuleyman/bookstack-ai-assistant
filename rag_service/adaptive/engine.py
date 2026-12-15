@@ -39,6 +39,8 @@ _DOCUMENT_INTRO = re.compile(
     r"^(?:according\s+to|in|from|dans|selon)\b",
     re.IGNORECASE,
 )
+_SOURCE_ATTRIBUTION = re.compile(r"^(?:according\s+to|selon)\b", re.IGNORECASE)
+_QUOTED_TITLE = re.compile(r'(?:"([^"]+)"|“([^”]+)”)')
 _DOCUMENT_NOUN = re.compile(r"\b(?:guide|manual|manuel|document)\b", re.IGNORECASE)
 _DOCUMENT_COORDINATION = re.compile(r"\b(?:and|or|et|ou|ve|veya)\b|[&;]", re.IGNORECASE)
 _TURKISH_DOCUMENT_REFERENCE = re.compile(r"\b(?:kılavuzuna|rehberine|belgesine)\s+göre\b", re.IGNORECASE)
@@ -86,15 +88,19 @@ def _literal_title_reference(query: str) -> tuple[str, ...]:
     # A title in a source clause is distinct from a natural-language description.
     lead, comma, question = query.strip().partition(",")
     intro = _DOCUMENT_INTRO.match(lead)
-    if not comma or not intro or not _ANAPHORIC_DOCUMENT.search(question):
-        return ()
-    if lead.isupper() or _DOCUMENT_COORDINATION.search(lead):
+    strong_attribution = bool(_SOURCE_ATTRIBUTION.match(lead))
+    if not comma or not intro or not (strong_attribution or _ANAPHORIC_DOCUMENT.search(question)):
         return ()
     name = lead[intro.end():].strip()
+    quoted = _QUOTED_TITLE.fullmatch(name) if strong_attribution else None
+    if quoted:
+        return _literal_title_words(quoted[1] or quoted[2])
+    if lead.isupper() or _DOCUMENT_COORDINATION.search(lead):
+        return ()
     words = _WORD.findall(name)
     if _DOCUMENT_NOUN.search(name) or sum(word[0].isupper() for word in words) < 3:
         return ()
-    if not any(len(word) >= 2 and word.isupper() for word in words):
+    if not strong_attribution and not any(len(word) >= 2 and word.isupper() for word in words):
         return ()
     if any(not word[0].isupper() and not word.isdecimal() and word not in _TITLE_CONNECTORS for word in words):
         return ()
@@ -186,7 +192,14 @@ class AdaptiveEngine:
             return self._answer_bound(query, scope, current_page, history, diagnostics, budget)
 
     def _answer_bound(self, query, scope, current_page, history, diagnostics: bool, budget: CallBudget) -> dict:
+        title = _literal_title_reference(query) if _SOURCE_ATTRIBUTION.match(query.lstrip()) else ()
+        if title:
+            scope = self._restrict_to_title(title, scope)
+            if not scope.allows(self._current_page_id(current_page)):
+                current_page = None
         plan = route_query(query, history=history, current_page=current_page)
+        if title and not scope.allowed_page_ids:
+            return self._finish(_missing_answer(query), [], "missing", 0, plan, [], 0, diagnostics)
         if plan.intent == "page_summary" and not self._tools_active():
             return self._answer_page_summary(query, scope, current_page, diagnostics, budget, plan)
         if self._tools_active():
@@ -215,6 +228,18 @@ class AdaptiveEngine:
         answer = self._compose(query, package, history or [], stop_reason)
         sources = self._sources(package.selected, scope)
         return self._finish(answer, sources, stop_reason, extra_rounds, plan, [], package.estimated_tokens, diagnostics)
+
+    def _restrict_to_title(self, title: tuple[str, ...], scope: AuthorizationScope) -> AuthorizationScope:
+        if not scope.can_use_ai:
+            return scope.model_copy(update={"allowed_page_ids": []})
+        allowed = None if scope.allows_all() else list(scope.allowed_page_ids or [])
+        matches = [
+            page_id for page_id, name in self.store.published_page_titles(
+                allowed, bookstack_only=scope.source_namespace == "bookstack",
+            )
+            if _literal_title_words(name) == title
+        ]
+        return scope.model_copy(update={"allowed_page_ids": matches})
 
     def _tools_active(self) -> bool:
         return bool(self.settings.tools_enabled and self.settings.answer_mode == "llm" and self.llm is not None)
