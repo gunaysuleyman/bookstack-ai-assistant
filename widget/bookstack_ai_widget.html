@@ -1040,7 +1040,7 @@
             throw new Error("Oturum veya yetki doğrulanamadı. Sayfayı yenileyip tekrar deneyin.");
           }
           if (response.status === 503) {
-            throw new Error("Asistan şu anda yoğun. Birkaç saniye sonra tekrar deneyin.");
+            throw new Error("Asistan şu anda yanıt veremiyor. Birkaç saniye sonra tekrar deneyin.");
           }
           if (response.status === 504) {
             throw new Error("Yanıt süresi doldu. Lütfen tekrar deneyin.");

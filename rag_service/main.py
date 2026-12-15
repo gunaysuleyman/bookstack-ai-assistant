@@ -18,6 +18,7 @@ from adaptive.config import load_settings, manifest
 from adaptive.contracts import AuthorizationScope
 from adaptive.embeddings import build_embedding
 from adaptive.engine import AdaptiveEngine
+from adaptive.hybrid import VectorSearchUnavailable
 from adaptive.indexer import Indexer
 from adaptive.jobs import apply_page_job
 from adaptive.request_limits import (
@@ -411,6 +412,11 @@ app.add_middleware(
 @app.exception_handler(RequestDeadlineExceeded)
 async def search_deadline_handler(_request: Request, _exc: RequestDeadlineExceeded):
     return JSONResponse({"detail": "Search deadline exceeded. Please retry."}, status_code=504)
+
+
+@app.exception_handler(VectorSearchUnavailable)
+async def vector_search_unavailable_handler(_request: Request, _exc: VectorSearchUnavailable):
+    return JSONResponse({"detail": "AI search is temporarily unavailable. Please retry."}, status_code=503)
 
 
 @app.post("/api/ai-search")

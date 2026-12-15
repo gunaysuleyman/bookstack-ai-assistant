@@ -3,7 +3,7 @@ import re
 from typing import Dict, Iterable, List, Optional, Sequence
 
 from adaptive.contracts import AuthorizationScope, RetrievalCandidate
-from adaptive.request_limits import remaining_request_seconds, vector_search_budget
+from adaptive.request_limits import RequestDeadlineExceeded, remaining_request_seconds, vector_search_budget
 from adaptive.router import fold
 from adaptive.store import StateStore
 from adaptive.vector_index import VectorIndex
@@ -11,6 +11,10 @@ from adaptive.vector_index import VectorIndex
 
 _FTS_TOKEN = re.compile(r"[\w]+", re.UNICODE)
 logger = logging.getLogger("AdaptiveHybrid")
+
+
+class VectorSearchUnavailable(RuntimeError):
+    pass
 
 
 def fts_match(text: str) -> str:
@@ -56,12 +60,15 @@ class HybridSearcher:
         active_map = active if active is not None else self.store.active_revision_map()
         allowed = None if scope.allows_all() else set(scope.allowed_page_ids or [])
         bookstack_only = scope.source_namespace == "bookstack"
-        try:
-            with vector_search_budget():
+        with vector_search_budget():
+            try:
                 vector_ids = self._vector_ranks(query, allowed, limit, bookstack_only=bookstack_only)
-        except Exception:
-            logger.warning("Vector search unavailable; using lexical search")
-            vector_ids = []
+            except RequestDeadlineExceeded:
+                raise
+            except Exception as exc:
+                remaining_request_seconds()
+                logger.warning("Vector search unavailable")
+                raise VectorSearchUnavailable("Vector search unavailable") from exc
         remaining_request_seconds()
         lexical_ids = self._lexical_ranks(query, allowed, active_map, limit, bookstack_only=bookstack_only)
         hierarchy_ids = self._hierarchy_ranks(query, limit, allowed, active_map, bookstack_only=bookstack_only) if self.hierarchy_search else []
