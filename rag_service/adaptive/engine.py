@@ -80,7 +80,7 @@ def _explicit_document_title_tokens(query: str) -> set:
 
 
 def _literal_title_words(title: str) -> tuple[str, ...]:
-    words = tuple(_WORD.findall(fold(title)))
+    words = tuple(_WORD.findall(title.casefold().replace("\u0307", "")))
     return words[1:] if words[:1] == ("the",) else words
 
 
