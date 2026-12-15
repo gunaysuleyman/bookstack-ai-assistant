@@ -3,6 +3,7 @@
 import time
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Optional
 
 import anyio
@@ -17,6 +18,17 @@ class RequestDeadlineExceeded(TimeoutError):
 
 
 _request_deadline: ContextVar[Optional[float]] = ContextVar("rag_request_deadline", default=None)
+_VECTOR_SEARCH_CAP_S = 3.0
+_NON_VECTOR_RESERVE_S = 12.0
+
+
+@dataclass
+class _VectorBudget:
+    latest: float
+    cutoff: Optional[float] = None
+
+
+_vector_budget: ContextVar[Optional[_VectorBudget]] = ContextVar("rag_vector_budget", default=None)
 
 
 def current_deadline() -> Optional[float]:
@@ -38,6 +50,37 @@ def bind_request_deadline(deadline: float):
     token = _request_deadline.set(deadline)
     try:
         yield
+    finally:
+        _request_deadline.reset(token)
+
+
+@contextmanager
+def bind_vector_search_budget(request_seconds: float):
+    deadline = time.monotonic() + request_seconds
+    outer_deadline = current_deadline()
+    if outer_deadline is not None:
+        deadline = min(deadline, outer_deadline)
+    token = _vector_budget.set(_VectorBudget(deadline - _NON_VECTOR_RESERVE_S))
+    try:
+        yield
+    finally:
+        _vector_budget.reset(token)
+
+
+@contextmanager
+def vector_search_budget():
+    """Share one cooperative time limit across a request's vector searches."""
+    budget = _vector_budget.get()
+    if budget is None:
+        yield
+        return
+    if budget.cutoff is None:
+        budget.cutoff = min(time.monotonic() + _VECTOR_SEARCH_CAP_S, budget.latest)
+    token = _request_deadline.set(budget.cutoff)
+    try:
+        remaining_request_seconds()
+        yield
+        remaining_request_seconds()
     finally:
         _request_deadline.reset(token)
 

@@ -3,7 +3,7 @@ import re
 from typing import Dict, Iterable, List, Optional, Sequence
 
 from adaptive.contracts import AuthorizationScope, RetrievalCandidate
-from adaptive.request_limits import remaining_request_seconds
+from adaptive.request_limits import remaining_request_seconds, vector_search_budget
 from adaptive.router import fold
 from adaptive.store import StateStore
 from adaptive.vector_index import VectorIndex
@@ -57,7 +57,8 @@ class HybridSearcher:
         allowed = None if scope.allows_all() else set(scope.allowed_page_ids or [])
         bookstack_only = scope.source_namespace == "bookstack"
         try:
-            vector_ids = self._vector_ranks(query, allowed, limit, bookstack_only=bookstack_only)
+            with vector_search_budget():
+                vector_ids = self._vector_ranks(query, allowed, limit, bookstack_only=bookstack_only)
         except Exception:
             logger.warning("Vector search unavailable; using lexical search")
             vector_ids = []
