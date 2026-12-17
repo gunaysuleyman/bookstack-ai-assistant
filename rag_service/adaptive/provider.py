@@ -56,6 +56,23 @@ class BudgetExhausted(RuntimeError):
     pass
 
 
+class IncompleteResponse(RuntimeError):
+    """The provider answered (HTTP 200) but the model stopped early, e.g. at max_output_tokens.
+
+    This is a model-output problem, not a provider outage: reasoning tokens count against the output cap, so a
+    reasoning model can spend it all before finishing. ``reason`` is the provider's stop reason.
+    """
+
+    def __init__(self, message: str, reason: str = ""):
+        super().__init__(message)
+        self.reason = reason
+
+
+# Stop reasons that mean "ran out of output tokens": retry with a larger cap.
+_TOKEN_LIMIT_REASONS = {"max_output_tokens", "MAX_TOKENS"}
+_OUTPUT_CAP_GROWTH_LIMIT = 4
+
+
 @contextmanager
 def collect_turn_usages():
     bucket: List[LLMUsage] = []
@@ -189,7 +206,9 @@ def complete_llm(
         models = [model] + [item for item in fallbacks if item and item != model]
         key = api_key
 
+    incomplete: Optional[IncompleteResponse] = None
     for model_name in models:
+        output_cap = max_output_tokens
         for retry in range(max_retries + 1):
             if active_budget is not None:
                 active_budget.charge_model_call()
@@ -206,7 +225,7 @@ def complete_llm(
                     contents=contents,
                     tools=tools,
                     tool_config=tool_config,
-                    max_output_tokens=max_output_tokens,
+                    max_output_tokens=output_cap,
                     reasoning_effort=reasoning_effort,
                     purpose=purpose,
                     egress_page_ids=egress_page_ids,
@@ -232,13 +251,25 @@ def complete_llm(
                     function_calls=parsed["function_calls"],
                     model_content=parsed["model_content"],
                 )
+            except IncompleteResponse as exc:
+                incomplete = exc
+                logger.warning(
+                    "LLM %s incomplete reason=%s cap=%s attempt=%s", model_name, exc.reason, output_cap, retry,
+                )
+                if retry >= max_retries:
+                    break
+                if exc.reason in _TOKEN_LIMIT_REASONS:
+                    output_cap = min(output_cap * 2, max_output_tokens * _OUTPUT_CAP_GROWTH_LIMIT)
+                continue
             except httpx.HTTPStatusError as exc:
+                incomplete = None
                 status = exc.response.status_code
                 logger.warning("LLM %s failed status=%s attempt=%s", model_name, status, retry)
                 if status not in RETRY_STATUSES or retry >= max_retries:
                     break
                 sleeper(remaining_request_seconds(min(2.0, 0.2 * (2**retry))))
             except (httpx.TimeoutException, httpx.TransportError) as exc:
+                incomplete = None
                 logger.warning(
                     "LLM %s transport error attempt=%s: %s",
                     model_name,
@@ -248,6 +279,9 @@ def complete_llm(
                 if retry >= max_retries:
                     break
                 sleeper(remaining_request_seconds(min(2.0, 0.2 * (2**retry))))
+    if incomplete is not None:
+        # The last attempt was answered but cut short: callers treat this as unusable output, not an outage.
+        raise IncompleteResponse(f"{incomplete} for {purpose}", incomplete.reason) from None
     raise RuntimeError(f"LLM call failed for {purpose}") from None
 
 
@@ -315,8 +349,9 @@ def _call_once(
 
 def _parse_gemini_candidate(data: Dict[str, Any]) -> Dict[str, Any]:
     candidate = (data.get("candidates") or [{}])[0]
-    if candidate.get("finishReason") not in {None, "STOP"}:
-        raise RuntimeError("Gemini did not complete the response")
+    finish = candidate.get("finishReason")
+    if finish not in {None, "STOP"}:
+        raise IncompleteResponse(f"Gemini did not complete the response (reason={finish})", str(finish))
     content = candidate.get("content") or {"role": "model", "parts": []}
     parts = content.get("parts") or []
     texts = []
@@ -439,8 +474,12 @@ def _contents_to_responses_input(contents: Optional[List[Dict[str, Any]]], user_
 
 
 def _parse_responses_output(data: Dict[str, Any]) -> Dict[str, Any]:
-    if data.get("status") not in {None, "completed"}:
-        raise RuntimeError("OpenAI did not complete the response")
+    status = data.get("status")
+    if status == "incomplete":
+        reason = str((data.get("incomplete_details") or {}).get("reason") or "")
+        raise IncompleteResponse(f"OpenAI did not complete the response (reason={reason or 'unknown'})", reason)
+    if status not in {None, "completed"}:
+        raise RuntimeError(f"OpenAI did not complete the response (status={status})")
     texts = []
     calls: List[FunctionCall] = []
     parts = []

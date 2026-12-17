@@ -12,7 +12,10 @@ from adaptive.egress_policy import (
 from adaptive.hybrid import HybridSearcher, dedupe_candidates, rank_candidates
 from adaptive.language import fixed_text, small_talk_reply
 from adaptive.packer import pack_context
-from adaptive.provider import BudgetExhausted, CallBudget, FunctionCall, bind_budget, function_response_content, remaining_model_calls
+from adaptive.provider import (
+    BudgetExhausted, CallBudget, FunctionCall, IncompleteResponse, bind_budget, function_response_content,
+    remaining_model_calls,
+)
 from adaptive.request_limits import RequestDeadlineExceeded, bind_vector_search_budget, remaining_request_seconds
 from adaptive.revision_approval import RevisionApprovals, has_restricted_marker
 from adaptive.router import fold, route_query
@@ -775,7 +778,9 @@ class AdaptiveEngine:
                 )
                 continue
             if outcome["reason"] == "invalid_judgment" and trace["candidate_chunk_ids"]:
-                message, stop = _search_unavailable(query), "evidence_error"
+                # No usable evidence decision after the retries: nothing was verified as an answer, so say so.
+                # The stop reason keeps the failure visible in diagnostics.
+                message, stop = _missing_answer(query), "evidence_error"
             else:
                 message, stop = _missing_answer(query), "missing"
             return self._with_routing(
@@ -1059,8 +1064,8 @@ class AdaptiveEngine:
                     )
                 except BudgetExhausted:
                     break
-                except Exception:
-                    logger.warning("Evidence judgment failed")
+                except Exception as exc:
+                    logger.warning("Evidence judgment failed: %s: %s", type(exc).__name__, exc)
                     break
                 if parsed is None:
                     continue
@@ -1481,7 +1486,9 @@ class AdaptiveEngine:
             except EgressDenied:
                 binding.denied = True
                 raise
-            except (BudgetExhausted, RequestDeadlineExceeded):
+            except (BudgetExhausted, RequestDeadlineExceeded, IncompleteResponse):
+                # A response cut short (e.g. at max_output_tokens) is unusable model output, not a provider outage:
+                # the caller handles it like any other unusable reply, so it does not turn the request into a 503.
                 raise
             except Exception:
                 if not soft_failure:
