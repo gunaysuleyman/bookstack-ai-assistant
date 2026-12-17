@@ -88,7 +88,7 @@ Changing `EMBEDDING_MODEL_ID` requires a new index. Choose a **new `RAG_DATA_DIR
 
 Images on BookStack's own host may be fetched with BookStack credentials. External image hosts are skipped by default; list only approved hosts in `IMAGE_TRUSTED_HOSTS`. BookStack authorization headers are not forwarded to those external hosts. Avoid enabling unrestricted `IMAGE_ALLOW_EXTERNAL` in production.
 
-`MAX_MODEL_CALLS` (default `5`), `MAX_TOOL_RESULT_PASSAGES` (default `8`), `CONTEXT_TOKEN_BUDGET` (default `3000`), and `HISTORY_TOKEN_BUDGET` (default `800`) bound normal requests. These are budgets for calls and **evidence sent to the answer model**, not a fixed `TOP_K` answer strategy. The model may issue a targeted follow-up search only when needed. The widget sends up to eight recent messages; the API accepts up to twelve, and the service includes the newest messages that fit the history token budget. A long message retains its beginning and end within its per-message cap.
+`MAX_MODEL_CALLS` (default `6`), `MAX_TOOL_RESULT_PASSAGES` (default `8`), `CONTEXT_TOKEN_BUDGET` (default `3000`), and `HISTORY_TOKEN_BUDGET` (default `800`) bound normal requests. These are budgets for calls and **evidence sent to the answer model**, not a fixed `TOP_K` answer strategy. The model may issue a targeted follow-up search only when needed. The widget sends up to eight recent messages; the API accepts up to twelve, and the service includes the newest messages that fit the history token budget. A long message retains its beginning and end within its per-message cap.
 
 ## Access control and diagnostics
 

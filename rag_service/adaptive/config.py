@@ -8,6 +8,16 @@ def _flag(name: str, default: str = "0") -> bool:
     return os.getenv(name, default).strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _flag_or_default(name: str, default: bool) -> bool:
+    """Like _flag, but an empty value (as compose passes for an unset variable) means "use the default"."""
+    raw = os.getenv(name, "").strip()
+    return default if not raw else raw.lower() in {"1", "true", "yes", "on"}
+
+
+def policy_mode_configured() -> bool:
+    return bool(os.getenv("RAG_EGRESS_POLICY_FILE", "").strip())
+
+
 def adaptive_mode() -> str:
     raw = os.getenv("ADAPTIVE_RAG", "0").strip().lower()
     if raw in {"1", "true", "yes", "on"}:
@@ -72,6 +82,9 @@ def load_settings() -> Settings:
     state_dir = os.getenv("RAG_STATE_DIR", chroma_dir)
     mode = adaptive_mode()
     visual_index = _flag("ADAPTIVE_VISUAL_INDEX")
+    # Policy mode serves natural questions in any language: search the user's own words next to the router's
+    # restated query (multi_query) and match page/book/chapter names (hierarchy). Explicit values still win.
+    policy_defaults = policy_mode_configured()
     return Settings(
         mode=mode,
         adaptive_indexing=_flag("ADAPTIVE_INDEXING", "1" if mode == "on" else "0"),
@@ -97,7 +110,7 @@ def load_settings() -> Settings:
         candidate_step=int(os.getenv("CANDIDATE_STEP", "12")),
         max_candidates=int(os.getenv("MAX_CANDIDATES", "40")),
         acl_batch=int(os.getenv("ACL_FILTER_BATCH", "200")),
-        max_model_calls=int(os.getenv("MAX_MODEL_CALLS", "5")),
+        max_model_calls=int(os.getenv("MAX_MODEL_CALLS", "").strip() or "6"),
         request_deadline_s=float(os.getenv("REQUEST_DEADLINE_SECONDS", "25")),
         legacy_result_limit=int(os.getenv("LEGACY_RESULT_LIMIT", "8")),
         planner_enabled=_flag("PLANNER_ENABLED", "0"),
@@ -113,8 +126,8 @@ def load_settings() -> Settings:
         tools_enabled=_flag("ADAPTIVE_TOOLS", "1"),
         max_tool_result_passages=int(os.getenv("MAX_TOOL_RESULT_PASSAGES", "8")),
         catalog_book_page_size=int(os.getenv("CATALOG_BOOK_PAGE_SIZE", "20")),
-        hierarchy_search=_flag("ADAPTIVE_HIERARCHY_SEARCH"),
-        multi_query=_flag("ADAPTIVE_MULTI_QUERY"),
+        hierarchy_search=_flag_or_default("ADAPTIVE_HIERARCHY_SEARCH", policy_defaults),
+        multi_query=_flag_or_default("ADAPTIVE_MULTI_QUERY", policy_defaults),
         visual_index=visual_index,
         max_active_searches=max(0, int(os.getenv("RAG_MAX_ACTIVE_SEARCHES", "0"))),
         max_queued_searches=max(0, int(os.getenv("RAG_MAX_QUEUED_SEARCHES", "0"))),
