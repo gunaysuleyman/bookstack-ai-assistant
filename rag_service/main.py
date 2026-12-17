@@ -21,6 +21,7 @@ from adaptive.egress_policy import configure_egress, external_provider_configure
 from adaptive.embeddings import build_embedding
 from adaptive.engine import AdaptiveEngine, ApprovedAnswerUnavailable
 from adaptive.hybrid import VectorSearchUnavailable
+from adaptive.language import fixed_text
 from adaptive.indexer import Indexer
 from adaptive.jobs import apply_page_job
 from adaptive.policy_cleanup import cleanup_unpublished, image_origin_pages
@@ -546,8 +547,36 @@ async def vector_search_unavailable_handler(_request: Request, _exc: VectorSearc
 
 
 @app.exception_handler(ApprovedAnswerUnavailable)
-async def approved_answer_unavailable_handler(_request: Request, _exc: ApprovedAnswerUnavailable):
-    return JSONResponse({"detail": "AI answer is temporarily unavailable. Please retry."}, status_code=503)
+async def approved_answer_unavailable_handler(_request: Request, exc: ApprovedAnswerUnavailable):
+    body = {"detail": "AI answer is temporarily unavailable. Please retry."}
+    if getattr(exc, "answer", ""):
+        body["answer"] = exc.answer  # the same message in the user's language, for the widget to show
+    return JSONResponse(body, status_code=503)
+
+
+def _legacy_answer(payload: "SearchQuery", current_page, allowed, history_dicts) -> dict:
+    try:
+        return rag_engine.search_and_answer(
+            query=payload.query,
+            top_k=settings.legacy_result_limit,
+            current_page=current_page,
+            allowed_page_ids=allowed,
+            history=history_dicts,
+        )
+    except (RequestDeadlineExceeded, VectorSearchUnavailable):
+        raise
+    except Exception as exc:
+        logger.warning("Legacy answer failed: %s", type(exc).__name__)
+        raise ApprovedAnswerUnavailable(fixed_text("unavailable", payload.query)) from exc
+
+
+def _with_answer_text(result: dict, query: str) -> dict:
+    """Never an HTTP 200 with an empty or whitespace-only answer, whichever engine answered."""
+    result = dict(result or {})
+    if not str(result.get("answer") or "").strip():
+        result["answer"] = fixed_text("missing", query)
+        result["sources"] = []
+    return result
 
 
 @app.post("/api/ai-search")
@@ -574,17 +603,12 @@ def ai_search(payload: SearchQuery, x_rag_token: Optional[str] = Header(None)):
                 diagnostics=diagnostics,
             )
         else:
-            result = rag_engine.search_and_answer(
-                query=payload.query,
-                top_k=settings.legacy_result_limit,
-                current_page=current_page,
-                allowed_page_ids=allowed,
-                history=history_dicts,
-            )
+            result = _legacy_answer(payload, current_page, allowed, history_dicts)
             if rag_engine.last_usage is not None:
                 state_store.log_usage(rag_engine.last_usage)
             if settings.mode == "shadow" and adaptive_engine is not None:
                 _record_shadow(payload.query, scope, result)
+        result = _with_answer_text(result, payload.query)
         _log_assistant_turn(scope, payload.query, result, usages)
     body = _public_result(result, payload, history_dicts)
     if diagnostics and "assessments" in result:
