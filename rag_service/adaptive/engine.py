@@ -32,6 +32,7 @@ from adaptive.vector_index import VectorIndex
 
 logger = logging.getLogger("AdaptiveEngine")
 
+_SUMMARY_REQUEST = re.compile(r"\b(?:summari[sz]\w*|summar(?:y|ies)|\u00f6zet\w*|riassum\w*|sintesi|r\u00e9sum\w*)\b", re.I)
 _WORD = re.compile(r"\w+", re.UNICODE)
 _PAGE_CITATION = re.compile(r"(?:page_id=|page:)(-?\d+)")
 _EMAIL = re.compile(r"[\w.+-]+@[\w.-]+\.\w+")
@@ -218,8 +219,11 @@ class AdaptiveEngine:
             scope = self._restrict_to_title(title, scope)
             if not scope.allows(self._current_page_id(current_page)):
                 current_page = None
-        plan = route_query(query, history=history, current_page=current_page)
-        if self.approvals is not None and (blocked or not scope.allowed_page_ids):
+        page_ref = {"page_id": current_id} if self.approvals is not None else current_page
+        plan = route_query(query, history=history, current_page=page_ref)
+        if self.approvals is not None and (
+            blocked or not scope.allowed_page_ids or (plan.intent == "page_summary" and not current_page)
+        ):
             return self._finish(_missing_answer(query), [], "missing", 0, plan, [], 0, diagnostics)
         if title and not scope.allowed_page_ids:
             return self._finish(_missing_answer(query), [], "missing", 0, plan, [], 0, diagnostics)
@@ -227,10 +231,13 @@ class AdaptiveEngine:
             return self._answer_page_summary(query, scope, current_page, diagnostics, budget, plan)
         if self._tools_active():
             return self._answer_with_tools(query, scope, current_page, history or [], diagnostics, budget, plan)
-        if self.approvals is not None and plan.intent == "page_summary":
+        approved_page_request = self.approvals is not None and plan.intent == "page_summary"
+        if approved_page_request and _SUMMARY_REQUEST.search(query):
             selected = self._approved_current_page_candidates(current_id, approved)
             extra_rounds, stop_reason = 0, "retrieved"
         else:
+            if approved_page_request:
+                scope = scope.model_copy(update={"allowed_page_ids": [current_id]})
             try:
                 selected, extra_rounds, stop_reason = self._retrieve(plan, scope, current_page, budget)
             except BudgetExhausted:
@@ -283,21 +290,17 @@ class AdaptiveEngine:
 
     def _fresh_approved_candidates(self, selected, budget):
         verified = set()
-        source_failed = False
         for page_id in dict.fromkeys(item.page_id for item in selected):
             try:
                 budget.check_time()
                 page = self.page_loader(page_id, remaining_request_seconds(3.0))
-            except SyncError:
+            except SyncError as exc:
                 logger.warning("Could not verify approved BookStack page %s", page_id)
-                source_failed = True
-                continue
+                raise ApprovedAnswerUnavailable from exc
             except BudgetExhausted as exc:
                 raise RequestDeadlineExceeded("Search deadline exceeded") from exc
             if page is not None and page.page_id == page_id and self.approvals.allows(page):
                 verified.add(page_id)
-        if source_failed and not verified:
-            raise ApprovedAnswerUnavailable
         return [item for item in selected if item.page_id in verified]
 
     def _approved_snapshots(self, page_ids):
