@@ -83,3 +83,11 @@ C3. Document embedding calls lose the page id (vector_index.py ~54, embeddings.p
 C4. Images whose origin cannot be verified are blocked. Decision: in policy mode the visual index and vision stay OFF.
 C5. Zero leakage proven at HTTP level (spy on every outbound request body) for: delayed webhook, stale index,
     content without page id, retries/fallback models.
+
+## User requirement update (2026-12-17, after v2 review)
+R1': conversation in ANY language, especially English; answers in the user's language (no Turkish-only heuristics;
+     deterministic fallback texts must be language-aware).
+R4: users can ask about images in documents they may view. C4 is REPLACED: vision stays ON in policy mode with image
+    origin verification: data: URI = containing page; BookStack-hosted image => images.uploaded_to page AND containing
+    page must both be policy-allowed and revision-bound; unknown origin => blocked; external only via trusted hosts.
+    Production: denied book 20 holds 10 gallery images; allowed book 1 pages 3, 4, 14 contain images.
