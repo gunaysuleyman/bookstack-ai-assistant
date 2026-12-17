@@ -1,0 +1,30 @@
+# Rollout: egress policy mode (rag-policy-gate) to production bookstack-ct
+
+Preconditions: Astra 6.3 High final approval, Gemini 4 Neon High approval (done), 426 local tests, local staging on a
+production clone with gpt-6-luna (done: book 20 not indexed, restricted_indexed_pages=0, EN/TR/DE questions answered
+from the right pages, catalog counts from the user's scope, image question answered).
+
+Only the RAG container changes. BookStack (image sha256:b78cfdc…), MariaDB container and all data volumes stay as they are.
+
+1. Publish code: push branch `rag-policy-gate` to GitHub (origin) — needs user approval. On the server, check out the exact
+   commit into `/opt/bookstack-releases/rag-pilot-<sha>` (same pattern as previous releases).
+2. Policy file (root-only): `/opt/bookstack-releases/policies/egress-v1.json`
+   `{"version": 1, "deny": {"book_ids": [20], "chapter_ids": [21, 27], "page_ids": []}}`
+3. New overlay `/opt/bookstack-releases/runtime/compose.<sha>.yml`, copied from compose.1da57e5.yml with:
+   - rag_service volume `/opt/bookstack-releases/rag-pilot-<sha>/rag_service:/app:ro`
+   - remove `RAG_APPROVED_REVISIONS_FILE` and its mount; add `RAG_EGRESS_POLICY_FILE=/run/egress-policy.json` + ro mount
+   - `ADAPTIVE_VISUAL_INDEX=1` (image questions); keep `OUTPUT_RESERVE_TOKENS=4000`, `REASONING_OPENAI_MODEL=high`,
+     `REQUEST_DEADLINE_SECONDS=90`, `EMBEDDING_MODEL_ID=text-embedding-3-small`, same image (no dependency changes).
+   - policy mode uses its own state dir and collection (`…_egress_v1`); the old index is not touched (rollback-safe).
+4. `docker compose -p bookstack-ai -f /opt/bookstack-ai/docker-compose.yml -f compose.<sha>.yml up -d --no-deps rag_service`
+   then verify BookStack/MariaDB container ids and start times unchanged.
+5. Wait for the first full reconcile; `/ready`: ready=true, egress_policy.mode=policy, restricted_indexed_pages=0, vision=true.
+   Log check: pages 22, 23, 28, 30 reported "restricted … will not be indexed".
+6. Webhook events: run `rag_service/deploy/register-page-webhook.php` in the bookstack container to subscribe the new
+   events (page_move, chapter_*, book_sort, bookshelf_update…) — changes BookStack webhook config, needs user approval.
+7. Smoke via service scope (same script as staging) and an authenticated widget check by the user: greeting EN/TR,
+   "How many books are there?", "My computer is broken, who should I contact?", image question, a PISA 2029 question
+   (must not answer from book 20).
+8. Rollback: `up -d --no-deps rag_service` with the previous overlay `compose.1da57e5.yml` (manifest mode, old state dir).
+
+Later (defence in depth, separate approval): dedicated Internal_ai BookStack API token without view on book 20 for ingest.
