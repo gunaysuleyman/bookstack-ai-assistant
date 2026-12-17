@@ -183,7 +183,8 @@ class EgressBinding:
         self._admit = admit
         self.bound: Dict[int, Optional[BoundPage]] = {}
         self.cache: Dict[str, Any] = {}
-        self.catalog_page_ids: set = set()
+        # Catalog grants are separate: they cover only catalog_answer requests and never bind a page's content.
+        self.catalog: Dict[int, BoundPage] = {}
         self.provider_failed = False
         self.denied = False
         self.verification_failed = False
@@ -192,6 +193,18 @@ class EgressBinding:
         for page in pages:
             bound = _bound_page(page)
             self.bound[bound.page_id] = bound
+
+    def grant_catalog(self, pages: Iterable[Any]) -> None:
+        for page in pages:
+            bound = _bound_page(page)
+            self.catalog[bound.page_id] = bound
+
+    @property
+    def catalog_page_ids(self) -> set:
+        return set(self.catalog)
+
+    def catalog_page(self, page_id: int) -> Optional[BoundPage]:
+        return self.catalog.get(int(page_id))
 
     def admit(self, page_ids: Iterable[int]) -> set:
         allowed = set()
@@ -311,10 +324,16 @@ class EgressGuard:
             raise EgressDenied(f"{kind}/{purpose}: document content without page ids")
         if any(page_id <= 0 or page_id in self.policy.page_ids for page_id in declared):
             raise EgressDenied(f"{kind}/{purpose}: restricted page id")
+        binding = current_binding()
         if kind == "llm":
-            undeclared = _referenced_page_ids(body, texts) - declared
-            if undeclared:
+            referenced = _referenced_page_ids(body, texts)
+            if referenced - declared:
                 raise EgressDenied(f"{kind}/{purpose}: undeclared page content")
+            if purpose == "catalog_answer" and (
+                binding is None or not all(binding.is_bound(page_id) for page_id in referenced)
+            ):
+                # A catalog grant vouches for book names and counts, never for a page's own content.
+                raise EgressDenied(f"{kind}/{purpose}: page content not bound to a current policy-allowed revision")
         if not declared:
             if kind == "llm" and (
                 _referenced_ids(body, texts, "book_id", _BOOK_ID_FIELD)
@@ -322,8 +341,15 @@ class EgressGuard:
             ):
                 raise EgressDenied(f"{kind}/{purpose}: undeclared book or chapter content")
             return
-        binding = current_binding()
-        bound = [binding.bound_page(page_id) if binding is not None else None for page_id in declared]
+        def resolve(page_id: int) -> Optional[BoundPage]:
+            if binding is None:
+                return None
+            page = binding.bound_page(page_id)
+            if page is None and kind == "llm" and purpose == "catalog_answer":
+                page = binding.catalog_page(page_id)
+            return page
+
+        bound = [resolve(page_id) for page_id in declared]
         if any(page is None for page in bound):
             raise EgressDenied(f"{kind}/{purpose}: page not bound to a current policy-allowed revision")
         for page in bound:

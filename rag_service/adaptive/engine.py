@@ -355,11 +355,22 @@ class AdaptiveEngine:
                     continue
             if any(name not in live["shelves"] or has_marker(name) for name in stored.shelf_names):
                 continue
+            if not self._catalog_origins_allowed(stored, live):
+                continue
             verified.append(stored)
-        binding = current_binding()
-        binding.grant(verified)
-        binding.catalog_page_ids.update(page.page_id for page in verified)
+        # Catalog grants are kept apart from page bindings: they never admit page content.
+        current_binding().grant_catalog(verified)
         return sorted(page.page_id for page in verified)
+
+    def _catalog_origins_allowed(self, stored: PageDocument, live: dict) -> bool:
+        """Every page an image of this page was uploaded to must still exist and sit in an allowed place."""
+        for origin in stored.image_origins:
+            page = live["pages"].get(origin.page_id)
+            if page is None or self.policy.location_restriction(
+                origin.page_id, page["book_id"], page["chapter_id"],
+            ) is not None:
+                return False
+        return True
 
     def _policy_current_page(self, current_page, scope: AuthorizationScope) -> Optional[dict]:
         page_id = self._current_page_id(current_page)

@@ -367,6 +367,8 @@ class ToolRegistry:
         if allowed is None and scope.source_namespace == "bookstack" and name in {"catalog_counts", "catalog_list_books"}:
             allowed = self.store.list_page_ids(bookstack_only=True)
         try:
+            # Arguments are validated before the catalog is read, so an invalid call has no side effects.
+            catalog_args = CatalogListBooksArgs.model_validate(args or {}) if name == "catalog_list_books" else None
             if self.catalog_filter is not None and name in {"catalog_counts", "catalog_list_books"}:
                 allowed = self.catalog_filter(allowed)
             if name == "summarize_current_page":
@@ -381,7 +383,7 @@ class ToolRegistry:
             if name == "catalog_counts":
                 return {"ok": True, **compact_catalog_counts(self.store.catalog_counts(allowed))}
             if name == "catalog_list_books":
-                parsed = CatalogListBooksArgs.model_validate(args or {})
+                parsed = catalog_args
                 books = self.store.catalog_books(allowed, parsed.offset, parsed.limit)
                 return {"ok": True, "offset": parsed.offset, "limit": parsed.limit, "books": books}
             parsed = CalculatorArgs.model_validate(args or {})
