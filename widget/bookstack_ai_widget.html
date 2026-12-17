@@ -556,33 +556,129 @@
       : json_encode(['payload' => $tokenPayloadJson, 'sig' => $tokenSignature]) !!};
     const SERVER_ACTIVE_PAGE = {!! json_encode($activePageData) !!};
 
+    // i18n:start
+    // User-facing texts follow the BookStack UI language (<html lang>), then the browser language; English by default.
+    const WIDGET_TEXTS = {
+      en: {
+        fab: "✨ Ask AI & Summarize",
+        title: "✨ BookStack AI Assistant",
+        newChat: "🔄 New Chat",
+        newChatTitle: "Start New Chat",
+        close: "Close",
+        activePage: "📄 Active Page: ...",
+        summarize: "⚡ Summarize",
+        greeting: "Hello! Ask a question in any language or request a summary of your BookStack documentation. I will search the pages you can access, including what their images show.",
+        reset: "Chat session has been reset. How can I help you with your BookStack documentation today?",
+        placeholder: "Ask a question...",
+        send: "Send",
+        loginTitle: "Authentication Required:",
+        loginBody: "Please log in to your BookStack account to use the AI Assistant.",
+        loading: "Searching active page & documentation...",
+        auth: "Your session or permissions could not be verified. Please refresh the page and try again.",
+        unavailable: "The assistant cannot answer right now. Please try again in a few seconds.",
+        timeout: "The response took too long. Please try again.",
+        serviceError: "Service error ({status}). Please try again.",
+        network: "Could not reach the assistant. Please check your connection and try again.",
+        noAnswer: "No answer was returned. Please try rephrasing your question.",
+        sources: "📌 Cited Articles:",
+        article: "Article",
+        lengthTitle: "Conversation Length Notice",
+        lengthBody: "This conversation has reached an extended length ({count} questions). To ensure the highest speed, accuracy, and topic focus, starting a new chat session is recommended.",
+        startNewChat: "🔄 Start New Chat",
+        summarizePrompt: "Summarize the active page \"{title}\" and list its key steps"
+      },
+      tr: {
+        fab: "✨ Yapay Zekâya Sor & Özetle",
+        title: "✨ BookStack Yapay Zekâ Asistanı",
+        newChat: "🔄 Yeni Sohbet",
+        newChatTitle: "Yeni sohbet başlat",
+        close: "Kapat",
+        activePage: "📄 Açık Sayfa: ...",
+        summarize: "⚡ Özetle",
+        greeting: "Merhaba! Herhangi bir dilde soru sorabilir ya da BookStack belgelerinizin özetini isteyebilirsiniz. Erişebildiğiniz sayfalarda, görsellerinde gösterilenler de dahil, arama yaparım.",
+        reset: "Sohbet sıfırlandı. BookStack belgelerinizle ilgili bugün nasıl yardımcı olabilirim?",
+        placeholder: "Bir soru sorun...",
+        send: "Gönder",
+        loginTitle: "Giriş Gerekli:",
+        loginBody: "Yapay zekâ asistanını kullanmak için lütfen BookStack hesabınıza giriş yapın.",
+        loading: "Açık sayfa ve belgeler aranıyor...",
+        auth: "Oturum veya yetki doğrulanamadı. Sayfayı yenileyip tekrar deneyin.",
+        unavailable: "Asistan şu anda yanıt veremiyor. Birkaç saniye sonra tekrar deneyin.",
+        timeout: "Yanıt süresi doldu. Lütfen tekrar deneyin.",
+        serviceError: "Hizmet hatası ({status}). Lütfen tekrar deneyin.",
+        network: "Asistana ulaşılamadı. Bağlantınızı kontrol edip tekrar deneyin.",
+        noAnswer: "Yanıt alınamadı. Lütfen sorunuzu farklı bir şekilde sormayı deneyin.",
+        sources: "📌 Kaynak Makaleler:",
+        article: "Makale",
+        lengthTitle: "Sohbet Uzunluğu Bildirimi",
+        lengthBody: "Bu sohbet uzun bir noktaya ulaştı ({count} soru). En iyi hız, doğruluk ve konu odağı için yeni bir sohbet başlatmanız önerilir.",
+        startNewChat: "🔄 Yeni Sohbet Başlat",
+        summarizePrompt: "Açık sayfayı (\"{title}\") özetle ve temel adımlarını listele"
+      }
+    };
+
+    function widgetLanguage(htmlLang, navigatorLang) {
+      const candidates = [htmlLang, navigatorLang];
+      for (let index = 0; index < candidates.length; index++) {
+        const code = String(candidates[index] || "").trim().toLowerCase().split(/[-_]/)[0];
+        if (code) return Object.prototype.hasOwnProperty.call(WIDGET_TEXTS, code) ? code : "en";
+      }
+      return "en";
+    }
+    // i18n:end
+
+    const UI_LANG = widgetLanguage(
+      document.documentElement ? document.documentElement.lang : "",
+      typeof navigator !== "undefined" ? navigator.language : ""
+    );
+
+    function t(key, vars) {
+      const table = WIDGET_TEXTS[UI_LANG] || WIDGET_TEXTS.en;
+      let text = Object.prototype.hasOwnProperty.call(table, key) ? table[key] : WIDGET_TEXTS.en[key];
+      Object.keys(vars || {}).forEach(function (name) {
+        text = text.split("{" + name + "}").join(String(vars[name]));
+      });
+      return text;
+    }
+
+    // A 503 body may carry the server's message in the user's language; show it instead of the generic text.
+    async function serverMessage(response, fallback) {
+      try {
+        const data = await response.json();
+        if (data && typeof data.answer === "string" && data.answer.trim()) return data.answer.trim();
+      } catch (e) {
+        return fallback;
+      }
+      return fallback;
+    }
+
     function injectWidgetDOM() {
       if (document.getElementById("ai-search-fab")) return;
 
       const widgetHTML = `
         <div id="ai-search-fab" role="button" tabindex="0">
-          ✨ Ask AI &amp; Summarize
+          ${escapeHtml(t("fab"))}
         </div>
         <div id="ai-chat-panel">
           <div class="ai-chat-header">
-            <h4 class="ai-chat-header-title">✨ BookStack AI Assistant</h4>
+            <h4 class="ai-chat-header-title">${escapeHtml(t("title"))}</h4>
             <div class="ai-chat-header-actions">
-              <button class="ai-chat-btn-action ai-chat-btn-reset" id="ai-chat-reset-btn" type="button" title="Start New Chat">🔄 New Chat</button>
-              <button class="ai-chat-btn-action" id="ai-chat-close-btn" type="button" title="Close">&times;</button>
+              <button class="ai-chat-btn-action ai-chat-btn-reset" id="ai-chat-reset-btn" type="button" title="${escapeHtml(t("newChatTitle"))}">${escapeHtml(t("newChat"))}</button>
+              <button class="ai-chat-btn-action" id="ai-chat-close-btn" type="button" title="${escapeHtml(t("close"))}">&times;</button>
             </div>
           </div>
           <div id="ai-page-context-container" style="display: none;" class="ai-page-context-bar">
-            <span id="ai-page-context-text">📄 Active Page: ...</span>
-            <button id="ai-page-summarize-btn" class="ai-page-context-btn" type="button">⚡ Summarize</button>
+            <span id="ai-page-context-text">${escapeHtml(t("activePage"))}</span>
+            <button id="ai-page-summarize-btn" class="ai-page-context-btn" type="button">${escapeHtml(t("summarize"))}</button>
           </div>
           <div class="ai-chat-messages" id="ai-chat-messages">
             <div class="ai-msg ai-msg-assistant">
-              Hello! Ask any question or request a summary about your BookStack documentation. I will search your articles and assist you.
+              ${escapeHtml(t("greeting"))}
             </div>
           </div>
           <div class="ai-chat-input-bar">
-            <input type="text" id="ai-chat-input" placeholder="Ask a question..." />
-            <button id="ai-chat-send-btn" type="button">Send</button>
+            <input type="text" id="ai-chat-input" placeholder="${escapeHtml(t("placeholder"))}" />
+            <button id="ai-chat-send-btn" type="button">${escapeHtml(t("send"))}</button>
           </div>
         </div>
       `;
@@ -816,7 +912,7 @@
         sessionTurnCount = 0;
         msgArea.innerHTML = `
           <div class="ai-msg ai-msg-assistant">
-            Chat session has been reset. How can I assist you with your BookStack documentation today?
+            ${escapeHtml(t("reset"))}
           </div>
         `;
         document.querySelectorAll(".ai-context-warning-card").forEach(el => el.remove());
@@ -998,14 +1094,14 @@
         if (!isUserLoggedIn()) {
           chatHistory.pop();
           sessionTurnCount = Math.max(0, sessionTurnCount - 1);
-          loadingMsg.innerHTML = "🔒 <strong>Authentication Required:</strong> Please log in to your BookStack account to use the AI Assistant.";
+          loadingMsg.innerHTML = "🔒 <strong>" + escapeHtml(t("loginTitle")) + "</strong> " + escapeHtml(t("loginBody"));
           msgArea.appendChild(loadingMsg);
           sendBtn.disabled = false;
           msgArea.scrollTop = msgArea.scrollHeight;
           return;
         }
 
-        const loadingText = "Searching active page & documentation...";
+        const loadingText = escapeHtml(t("loading"));
 
         loadingMsg.innerHTML = `
           <div class="ai-loading-container">
@@ -1042,23 +1138,24 @@
           });
 
           if (response.status === 401 || response.status === 403) {
-            throw new Error("Oturum veya yetki doğrulanamadı. Sayfayı yenileyip tekrar deneyin.");
+            throw new Error(t("auth"));
           }
           if (response.status === 503) {
-            throw new Error("Asistan şu anda yanıt veremiyor. Birkaç saniye sonra tekrar deneyin.");
+            throw new Error(await serverMessage(response, t("unavailable")));
           }
           if (response.status === 504) {
-            throw new Error("Yanıt süresi doldu. Lütfen tekrar deneyin.");
+            throw new Error(t("timeout"));
           }
           if (!response.ok) {
-            throw new Error(`Service Error (${response.status})`);
+            throw new Error(t("serviceError", { status: response.status }));
           }
 
           const data = await response.json();
-          loadingMsg.innerHTML = parseMarkdownToHTML(data.answer || "No answer returned.");
+          const answerText = typeof data.answer === "string" ? data.answer.trim() : "";
+          loadingMsg.innerHTML = parseMarkdownToHTML(answerText || t("noAnswer"));
 
-          if (data.answer) {
-            chatHistory.push({ role: "assistant", content: data.answer });
+          if (answerText) {
+            chatHistory.push({ role: "assistant", content: answerText });
           }
 
           if (data.sources && data.sources.length > 0) {
@@ -1067,7 +1164,7 @@
 
             const titleDiv = document.createElement("div");
             titleDiv.className = "ai-msg-sources-title";
-            titleDiv.innerText = "📌 Cited Articles:";
+            titleDiv.innerText = t("sources");
             sourcesDiv.appendChild(titleDiv);
 
             data.sources.forEach(src => {
@@ -1079,7 +1176,7 @@
                 chip.target = "_blank";
                 chip.rel = "noopener noreferrer";
               }
-              chip.innerText = "📄 " + (src.title || "Article");
+              chip.innerText = "📄 " + (src.title || t("article"));
               sourcesDiv.appendChild(chip);
             });
 
@@ -1096,13 +1193,13 @@
             warnCard.innerHTML = `
               <div class="ai-warning-header">
                 <span>⚠️</span>
-                <span>Conversation Length Notice</span>
+                <span>${escapeHtml(t("lengthTitle"))}</span>
               </div>
               <div>
-                This conversation has reached an extended length (${data.context_usage.turn_count} questions). To ensure the highest speed, accuracy, and topic focus, starting a new chat session is recommended.
+                ${escapeHtml(t("lengthBody", { count: Number(data.context_usage.turn_count) || 0 }))}
               </div>
               <div class="ai-warning-btn-row">
-                <button type="button" class="ai-warning-reset-btn">🔄 Start New Chat</button>
+                <button type="button" class="ai-warning-reset-btn">${escapeHtml(t("startNewChat"))}</button>
               </div>
             `;
             warnCard.querySelector(".ai-warning-reset-btn").addEventListener("click", function (e) {
@@ -1116,7 +1213,8 @@
           sessionTurnCount = Math.max(0, sessionTurnCount - 1);
           const warning = document.createElement("span");
           warning.style.color = "#ef4444";
-          warning.textContent = `⚠️ ${err.message}`;
+          const message = err instanceof TypeError ? t("network") : ((err && err.message) || t("unavailable"));
+          warning.textContent = `⚠️ ${message}`;
           loadingMsg.replaceChildren(warning);
         } finally {
           sendBtn.disabled = false;
@@ -1128,7 +1226,7 @@
         summarizeBtn.addEventListener("click", function (e) {
           e.preventDefault();
           const pageCtx = getCurrentPageContext();
-          sendQuestion(`Summarize the active page "${pageCtx.title}" and list its key steps`);
+          sendQuestion(t("summarizePrompt", { title: pageCtx.title }));
         });
       }
 
