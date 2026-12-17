@@ -4,6 +4,7 @@ import json
 from adaptive.config import load_settings, manifest
 from adaptive.embeddings import build_embedding
 from adaptive.indexer import Indexer
+from adaptive.revision_approval import configure_approvals
 from adaptive.store import StateStore
 from adaptive.vector_index import VectorIndex
 
@@ -59,7 +60,7 @@ def main(argv=None) -> int:
     retry = sub.add_parser("retry-dead")
     retry.add_argument("job_id", type=int)
     args = parser.parse_args(argv)
-    settings = load_settings()
+    settings, approvals = configure_approvals(load_settings())
     store = StateStore(f"{settings.state_dir}/rag_state.sqlite")
     try:
         if args.command == "status":
@@ -78,7 +79,7 @@ def main(argv=None) -> int:
             report = index_audit(store, vectors, settings)
             print(json.dumps(report, ensure_ascii=False))
             return 0 if report["ok"] else 1
-        indexer = Indexer(store, vectors, settings)
+        indexer = Indexer(store, vectors, settings, approvals)
         actions = indexer.recover()
         print(json.dumps({"actions": actions}, ensure_ascii=False))
         return 0

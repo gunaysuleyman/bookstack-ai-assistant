@@ -24,6 +24,7 @@ from adaptive.jobs import apply_page_job
 from adaptive.request_limits import (
     RequestDeadlineExceeded, SearchAdmission, SearchQueueFull, bind_request_deadline, remaining_request_seconds,
 )
+from adaptive.revision_approval import configure_approvals, has_restricted_marker
 from adaptive.sources import DocumentId, SourceAdapter, SourceDocument, SourceGrant
 from adaptive.store import StateStore
 from adaptive.vector_index import VectorIndex
@@ -35,7 +36,7 @@ from sync import BookStackSync
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("RAGService")
 
-settings = load_settings()
+settings, approvals = configure_approvals(load_settings())
 search_admission = (
     SearchAdmission(settings.max_active_searches, settings.max_queued_searches)
     if settings.mode == "on" and settings.max_active_searches else None
@@ -47,8 +48,11 @@ app = FastAPI(
 )
 
 
-rag_engine = RAGEngine()
-sync_engine = BookStackSync(rag_engine)
+rag_engine = (
+    RAGEngine(embedding_fn=build_embedding("hash-bow"), chroma_dir=settings.chroma_dir)
+    if approvals is not None else RAGEngine()
+)
+sync_engine = BookStackSync(rag_engine, approvals)
 state_store = StateStore(os.path.join(settings.state_dir, "rag_state.sqlite"))
 adaptive_engine: Optional[AdaptiveEngine] = None
 adaptive_indexer: Optional[Indexer] = None
@@ -61,11 +65,15 @@ def _build_adaptive() -> None:
         return
     embedding = build_embedding(settings.embedding_model_id)
     vectors = VectorIndex(settings.chroma_dir, settings.adaptive_collection, embedding)
-    adaptive_indexer = Indexer(state_store, vectors, settings)
-    adaptive_engine = AdaptiveEngine(state_store, vectors, settings, llm=_adaptive_llm)
+    adaptive_indexer = Indexer(state_store, vectors, settings, approvals)
+    adaptive_engine = AdaptiveEngine(state_store, vectors, settings, llm=_adaptive_llm, approvals=approvals)
 
 
 def _adaptive_llm(system_instruction: str, user_prompt: str, purpose: str, **kwargs):
+    if approvals is not None and (
+        purpose != "approved_answer" or kwargs.get("contents") or has_restricted_marker(user_prompt)
+    ):
+        raise RuntimeError("Model request is outside the revision approval path")
     if settings.answer_mode == "extractive" and purpose in {"answer", "tool_select", "tool_answer"}:
         raise RuntimeError("extractive mode")
     if rag_engine.provider not in {"gemini", "openai"}:
@@ -121,6 +129,8 @@ def _require_service(token: Optional[str]) -> None:
 
 
 def _source_adapter(source: str, presented: Optional[str]) -> SourceAdapter:
+    if approvals is not None:
+        raise HTTPException(status_code=403, detail="Only approved BookStack revisions are supported")
     try:
         configured = json.loads(os.getenv("RAG_SOURCE_TOKENS") or "{}")
     except ValueError as exc:
@@ -235,6 +245,16 @@ def _public_result(result: dict, payload: SearchQuery, history_dicts: List[dict]
 
 
 def _handle_job(job) -> None:
+    if approvals is not None:
+        if adaptive_indexer is None or not settings.adaptive_indexing:
+            raise RuntimeError("Revision approval jobs require adaptive indexing")
+        if job.page_id < 0:
+            raise RuntimeError("Revision approvals accept only BookStack pages")
+        if job.event in {"page_upsert", "page_delete"}:
+            apply_page_job(job, adaptive_indexer, sync_engine.load_page, trust_payload=False)
+        elif job.event in {"full_reconcile", "book_refresh"}:
+            sync_engine.reconcile(state_store, adaptive_indexer)
+        return
     if job.page_id < 0:
         if not settings.adaptive_indexing or adaptive_indexer is None:
             raise RuntimeError("Source jobs require adaptive indexing")
@@ -290,6 +310,9 @@ def health_check():
 @app.get("/ready")
 def ready():
     info = manifest(settings)
+    info["revision_approval_required"] = approvals is not None
+    if approvals is not None and adaptive_engine is not None:
+        info["approved_active_pages"] = len(adaptive_engine._approved_snapshots(approvals.digests))
     worker_required = settings.adaptive_indexing and os.getenv("ENABLE_INDEX_WORKER", "1") == "1"
     worker_alive = bool(index_worker and index_worker._thread and index_worker._thread.is_alive())
     webhook_ready = not settings.adaptive_indexing or bool(settings.webhook_secret)
@@ -425,6 +448,8 @@ def ai_search(payload: SearchQuery, x_rag_token: Optional[str] = Header(None)):
         scope = resolve_scope(payload.user_token)
     except AuthFailure as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    if approvals is not None and (scope.source_namespace != "bookstack" or adaptive_engine is None):
+        raise HTTPException(status_code=403, detail="Only approved BookStack revisions are supported")
     allowed = None if scope.allows_all() else list(scope.allowed_page_ids or [])
     current_page = _current_page_for_request(payload.current_page, scope)
     history_dicts = [{"role": item.role, "content": item.content} for item in payload.history] if payload.history else []
@@ -533,8 +558,12 @@ async def handle_webhook(request: Request, x_webhook_token: Optional[str] = Head
         data = await request.json()
     except Exception as exc:
         raise HTTPException(status_code=400, detail="Invalid webhook payload") from exc
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=400, detail="Invalid webhook payload")
     event = data.get("event")
     related = data.get("related_item") or {}
+    if not isinstance(related, dict):
+        raise HTTPException(status_code=400, detail="Invalid BookStack related item")
     page_id = related.get("id")
     if event in {"page_create", "page_update", "page_delete", "book_update"}:
         if type(page_id) is not int or not 1 <= page_id <= 2**63 - 1:

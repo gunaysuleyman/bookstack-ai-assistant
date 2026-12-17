@@ -26,6 +26,21 @@ Webhook URL örneği:
 
 `http://rag_service:8000/api/webhook?token=WEBHOOK_SECRET`
 
+### Dış gönderim için sürüm onayı
+
+`RAG_APPROVED_REVISIONS_FILE` ayarı, konteynerin içinde okunabilir bir JSON dosyasını gösterir. Dosya pozitif BookStack sayfa kimliklerini tam revizyon özetlerine eşler. Örneğin `{"42":"<64 karakterlik SHA-256>" }`. Boş bir eşleme hiçbir sayfayı onaylamaz. Adayları otomatik olarak dosyaya eklemeyin.
+
+Özel yönetici konsolunda, hedef RAG servisinin BookStack bağlantı ayarlarıyla `python -m adaptive.review_revision 42 --show-text` çalıştırın. Bu komut dış sağlayıcıya bağlanmadan incelenecek metni ve özetini gösterir. Yalnız incelenip onaylanan revizyonun özetini dosyaya koyun. İşaretli içerik için onay özeti üretilmez. Dosyayı yayımlamadan önce onayları doğrulayın. Değişen dosya için RAG’i yeniden başlatıp `/api/sync` ile uzlaştırın.
+
+Onay modunda RAG, mevcut indeksin yanında ayrı `approved-revisions` durum dizini kullanır. Soru ve sohbet geçmişi yerel kalır. Görseller dışarı gönderilmez. Model çağrısı yalnız onaylı revizyondan doğrulanmış metin parçalarını alır. Değişiklik bildirimi işlendiğinde önceki revizyon kullanımdan kalkar. Yeni sürüm ayrı onay ister.
+
+Webhook’u etkinleştirmeden önce `/ready` çıktısında `revision_approval_required` doğru ve `approved_active_pages` sıfırdan büyük olmalı. BookStack’in çalışan yapılandırması `http://rag_service:8000/api/webhook` adresine izin vermeli. Mevcut RAG konteynerinin webhook anahtarını yazdırmadan, aday checkout içinde şu komutla aboneliği kurabilirsiniz:
+
+```bash
+docker exec bookstack_rag_service sh -c 'printf "%s" "$WEBHOOK_SECRET"' |
+  docker exec -i --user abc bookstack php -r "$(sed '1d' rag_service/deploy/register-page-webhook.php)"
+```
+
 Olaylar `page_create`, `page_update`, `page_delete` ve `book_update` kabul edilir. Aynı sayfanın bekleyen eski işi `superseded` olur. Gövde yalnız sayfa kimliği taşır. Adaptive indeksleme açıkken iş sayfayı BookStack'ten okur ve yeni koleksiyonu da günceller. Okuma hatası işi başarılı saymaz; kuyruk yeniden dener. Bir okuma hatası varken tam uzlaştırma eksik sayfaları silmez. Durum veritabanındaki işlemler tek kilit altında sıralanır. Süresi dolan `scope_ref` kayıtları okunurken ve worker turunda silinir. Tam uzlaştırmada eski koleksiyon yazısı yeni indeks yayınından önce yapılır; eski yazı hata verirse sayfa değişmiş görünmeye devam eder ve iş yeniden dener. Eski koleksiyondan silme hatası da işi başarısız sayar. Gemini anahtarı istek adresine konmaz. Yanıt modeli hata verirse adaptive arama, bulunan parçaları döndürür. `MAX_MODEL_CALLS` her HTTP denemesini sayar.
 
 ## Kuyruk

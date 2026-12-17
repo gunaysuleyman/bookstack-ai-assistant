@@ -5,11 +5,12 @@ import re
 from typing import Any, Callable, Dict, List, Optional
 
 from adaptive.config import Settings
-from adaptive.contracts import AuthorizationScope, EvidenceAssessment, QueryPlan, RetrievalCandidate
+from adaptive.contracts import AuthorizationScope, EvidenceAssessment, PageDocument, QueryPlan, RetrievalCandidate
 from adaptive.hybrid import HybridSearcher, dedupe_candidates, rank_candidates
 from adaptive.packer import pack_context
 from adaptive.provider import BudgetExhausted, CallBudget, FunctionCall, bind_budget, function_response_content, remaining_model_calls
 from adaptive.request_limits import bind_vector_search_budget, remaining_request_seconds
+from adaptive.revision_approval import RevisionApprovals, has_restricted_marker
 from adaptive.router import fold, route_query
 from adaptive.store import StateStore
 from adaptive.tokenizer import estimate_tokens
@@ -165,12 +166,14 @@ class AdaptiveEngine:
         llm: Optional[Callable[..., object]] = None,
         reranker: Optional[Callable[[str, str], float]] = None,
         clock=None,
+        approvals: Optional[RevisionApprovals] = None,
     ):
         self.store = store
         self.vectors = vectors
         self.settings = settings
         self.llm = llm
         self.reranker = reranker
+        self.approvals = approvals
         self.searcher = HybridSearcher(
             store, vectors, acl_batch=settings.acl_batch, hierarchy_search=settings.hierarchy_search,
         )
@@ -192,15 +195,27 @@ class AdaptiveEngine:
             return self._answer_bound(query, scope, current_page, history, diagnostics, budget)
 
     def _answer_bound(self, query, scope, current_page, history, diagnostics: bool, budget: CallBudget) -> dict:
+        if self.approvals is not None:
+            ids = [page_id for page_id in self.approvals.digests if scope.allows(page_id)]
+            approved = self._approved_snapshots(ids)
+            scope = scope.model_copy(update={"allowed_page_ids": list(approved)})
+            current_id = self._current_page_id(current_page)
+            current_page = {"page_id": current_id} if current_id in approved else None
+            blocked = has_restricted_marker(query) or any(
+                has_restricted_marker(item.get("content") or "") for item in (history or [])
+            )
+            history = None
         title = _literal_title_reference(query) if _SOURCE_ATTRIBUTION.match(query.lstrip()) else ()
         if title:
             scope = self._restrict_to_title(title, scope)
             if not scope.allows(self._current_page_id(current_page)):
                 current_page = None
         plan = route_query(query, history=history, current_page=current_page)
+        if self.approvals is not None and (blocked or not scope.allowed_page_ids):
+            return self._finish(_missing_answer(query), [], "missing", 0, plan, [], 0, diagnostics)
         if title and not scope.allowed_page_ids:
             return self._finish(_missing_answer(query), [], "missing", 0, plan, [], 0, diagnostics)
-        if plan.intent == "page_summary" and not self._tools_active():
+        if plan.intent == "page_summary" and not self._tools_active() and self.approvals is None:
             return self._answer_page_summary(query, scope, current_page, diagnostics, budget, plan)
         if self._tools_active():
             return self._answer_with_tools(query, scope, current_page, history or [], diagnostics, budget, plan)
@@ -228,6 +243,14 @@ class AdaptiveEngine:
         answer = self._compose(query, package, history or [], stop_reason)
         sources = self._sources(package.selected, scope)
         return self._finish(answer, sources, stop_reason, extra_rounds, plan, [], package.estimated_tokens, diagnostics)
+
+    def _approved_snapshots(self, page_ids):
+        snapshots = {}
+        for page_id, state in self.store.published_snapshots(page_ids).items():
+            page = PageDocument.model_validate_json(state["page_json"])
+            if page.page_id == page_id and self.approvals.allows(page):
+                snapshots[page_id] = (state["active_revision"], page.markdown)
+        return snapshots
 
     def _restrict_to_title(self, title: tuple[str, ...], scope: AuthorizationScope) -> AuthorizationScope:
         if not scope.can_use_ai:
@@ -1078,6 +1101,29 @@ class AdaptiveEngine:
         passages = self._extractive(package.selected)
         if self.settings.answer_mode != "llm" or self.llm is None:
             return passages
+        if self.approvals is not None:
+            snapshots = self._approved_snapshots(item.page_id for item in package.selected)
+            excerpts = []
+            for item in package.selected:
+                revision, approved_text = snapshots.get(item.page_id, (None, ""))
+                text = item.text.strip()
+                if revision == item.revision_id and text and text in approved_text:
+                    excerpts.append(text)
+            if not excerpts:
+                return passages
+            prompt = "\n\n".join(excerpts)
+            if has_restricted_marker(prompt):
+                return passages
+            try:
+                result = self._invoke_llm(
+                    "Summarize only the supplied excerpts. Preserve their language and exact facts.",
+                    prompt, "approved_answer",
+                )
+            except Exception:
+                logger.warning("Approved evidence response failed")
+                return ""
+            answer = getattr(result, "text", "") or ""
+            return "" if has_restricted_marker(answer) else self._strip_unknown_pages(answer, package.selected)
         history_text = self._history_block(history, current_query=query)
         evidence = self._evidence_block(package.selected)
         prompt = f"{history_text}\nEVIDENCE:\n{evidence}\n\nQUESTION:\n{query}"

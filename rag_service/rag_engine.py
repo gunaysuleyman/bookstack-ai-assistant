@@ -12,7 +12,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("RAGEngine")
 
 class RAGEngine:
-    def __init__(self, embedding_fn=None, collection_name: Optional[str] = None):
+    def __init__(self, embedding_fn=None, collection_name: Optional[str] = None, *, chroma_dir: Optional[str] = None):
         self.provider = os.getenv("AI_PROVIDER", "gemini").lower()
         self.gemini_key = os.getenv("GEMINI_API_KEY", "")
         self.openai_key = os.getenv("OPENAI_API_KEY", "")
@@ -25,7 +25,7 @@ class RAGEngine:
             or os.getenv("RESONING_OPENAI_MODEL")
             or ""
         ).strip().lower()
-        self.chroma_dir = os.getenv("CHROMA_PERSIST_DIR", "/app/chroma_db")
+        self.chroma_dir = chroma_dir or os.getenv("CHROMA_PERSIST_DIR", "/app/chroma_db")
         self.metadata_scans = 0
         self.last_usage = None
 

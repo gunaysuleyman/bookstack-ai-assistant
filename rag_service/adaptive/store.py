@@ -549,6 +549,25 @@ class StateStore:
         ).fetchall()
         return {int(row["page_id"]): str(row["active_revision"]) for row in rows}
 
+    def published_snapshots(self, page_ids: Iterable[int]) -> Dict[int, sqlite3.Row]:
+        return {
+            int(row["page_id"]): row for row in self._read_conn.execute(
+                """
+                SELECT p.page_id, p.active_revision, r.page_json
+                FROM page_state p
+                JOIN revisions r ON r.revision_id = p.active_revision AND r.page_id = p.page_id
+                WHERE p.status = 'published'
+                  AND p.page_id IN (SELECT value FROM json_each(?))
+                  AND NOT EXISTS (
+                      SELECT 1 FROM sync_jobs j
+                      WHERE j.page_id = p.page_id AND j.generation > p.generation
+                        AND j.event IN ('page_upsert', 'page_delete') AND j.status != 'superseded'
+                  )
+                """,
+                (json.dumps(list(page_ids)),),
+            ).fetchall()
+        }
+
     def list_page_ids(self, *, bookstack_only: bool = False) -> List[int]:
         source_filter = " AND page_id > 0" if bookstack_only else ""
         rows = self.conn.execute(

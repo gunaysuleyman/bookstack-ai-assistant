@@ -32,7 +32,7 @@ def next_generation(store: StateStore, page_id: int) -> int:
     return current + 1
 
 
-def apply_page_job(job: SyncJob, indexer: Indexer, loader: PageLoader, legacy=None) -> str:
+def apply_page_job(job: SyncJob, indexer: Indexer, loader: PageLoader, legacy=None, *, trust_payload: bool = True) -> str:
     """Index a webhook job. A page id without markdown is loaded; load errors propagate."""
     if job.event == "page_delete":
         if legacy is not None:
@@ -41,7 +41,7 @@ def apply_page_job(job: SyncJob, indexer: Indexer, loader: PageLoader, legacy=No
         return "deleted"
     if job.event != "page_upsert":
         return "ignored"
-    document = document_from_payload(job.payload, job.generation)
+    document = document_from_payload(job.payload, job.generation) if trust_payload else None
     if document is None:
         loaded = loader(job.page_id)
         if loaded is None:
@@ -64,6 +64,7 @@ def apply_reconcile(
     legacy=None,
     *,
     local_page_ids: Optional[Sequence[int]] = None,
+    verify_all: bool = False,
 ) -> dict:
     """Compare remote stubs with the adaptive index. A failed read does not delete local pages."""
     remote = list(list_remote())
@@ -78,7 +79,7 @@ def apply_reconcile(
         updated = str(stub.get("updated_at") or "")
         model_mismatch = bool(state) and state["embedding_model_id"] != indexer.settings.embedding_model_id
         schema_mismatch = bool(state) and state["chunk_schema_version"] != indexer.settings.chunk_schema_version
-        changed = page_id not in local_ids or local_updated != updated or model_mismatch or schema_mismatch
+        changed = verify_all or page_id not in local_ids or local_updated != updated or model_mismatch or schema_mismatch
         remote_pages.append({"id": page_id, "updated_at": updated, "changed": changed})
     plan = plan_reconciliation(local_ids, remote_pages, scan_complete=True, read_errors=0)
     read_errors = 0

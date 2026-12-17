@@ -7,6 +7,7 @@ from typing import List, Optional, Sequence
 from adaptive.chunking import chunk_document
 from adaptive.config import Settings
 from adaptive.contracts import PageDocument
+from adaptive.revision_approval import RevisionApprovals
 from adaptive.store import StateStore
 from adaptive.vector_index import VectorIndex
 
@@ -33,15 +34,18 @@ def metadata_hash(page: PageDocument) -> str:
 
 
 class Indexer:
-    def __init__(self, store: StateStore, vectors: VectorIndex, settings: Settings):
+    def __init__(self, store: StateStore, vectors: VectorIndex, settings: Settings, approvals: Optional[RevisionApprovals] = None):
         self.store = store
         self.vectors = vectors
         self.settings = settings
+        self.approvals = approvals
         self.fail_fts = False
         self.stop_after: Optional[str] = None
 
     def upsert(self, page: PageDocument, generation: Optional[int] = None) -> str:
         generation = page.generation if generation is None else generation
+        if self.approvals is not None and not self.approvals.allows(page):
+            return self.delete(page.page_id, generation)
         state = self.store.get_page_state(page.page_id)
         if state and int(state["generation"]) > generation:
             return "stale"
@@ -61,7 +65,7 @@ class Indexer:
             and state["chunk_schema_version"] == self.settings.chunk_schema_version
             and state["embedding_model_id"] == self.settings.embedding_model_id
         )
-        if unchanged:
+        if unchanged and self.approvals is None:
             advanced = self.store.advance_unchanged(page, state["active_revision"], generation)
             return "unchanged" if advanced else "stale"
         metadata_only = (
@@ -71,7 +75,7 @@ class Indexer:
             and state["chunk_schema_version"] == self.settings.chunk_schema_version
             and state["embedding_model_id"] == self.settings.embedding_model_id
         )
-        if metadata_only:
+        if metadata_only and self.approvals is None:
             self.store.update_metadata_only(page, meta_hash, generation)
             return "metadata_only"
 
@@ -163,7 +167,8 @@ class Indexer:
             revision_id = revision["revision_id"]
             same_schema = revision["chunk_schema_version"] == self.settings.chunk_schema_version
             same_model = revision["embedding_model_id"] == self.settings.embedding_model_id
-            if revision["state"] == "prepared" or not (same_schema and same_model):
+            approved = self.approvals is None or self.approvals.allows(PageDocument.model_validate_json(revision["page_json"]))
+            if revision["state"] == "prepared" or not (same_schema and same_model and approved):
                 ids = self.store.discard_revision(revision_id)
                 self.vectors.delete(ids)
                 actions.append(f"discarded:{revision_id}")

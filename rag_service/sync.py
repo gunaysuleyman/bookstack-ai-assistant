@@ -3,6 +3,7 @@ import logging
 import httpx
 from typing import Dict, Any, List, Optional
 from adaptive.contracts import PageDocument, SyncError
+from adaptive.revision_approval import RevisionApprovals, has_restricted_marker
 from html_cleaner import HTMLCleaner
 from rag_engine import RAGEngine
 from image_processor import ImageProcessor
@@ -11,14 +12,15 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("BookStackSync")
 
 class BookStackSync:
-    def __init__(self, rag_engine: RAGEngine):
+    def __init__(self, rag_engine: Optional[RAGEngine], approvals: Optional[RevisionApprovals] = None, *, text_only: bool = False):
         self.bookstack_url = os.getenv("BOOKSTACK_URL", "http://bookstack:80").rstrip("/")
         self.external_url = os.getenv("BOOKSTACK_EXTERNAL_URL", "http://localhost:6875").rstrip("/")
         self.token_id = os.getenv("BOOKSTACK_TOKEN_ID", "")
         self.token_secret = os.getenv("BOOKSTACK_TOKEN_SECRET", "")
         self.cleaner = HTMLCleaner()
         self.rag_engine = rag_engine
-        self.image_processor = ImageProcessor(db_dir=self.rag_engine.chroma_dir)
+        self.approvals = approvals
+        self.image_processor = None if approvals is not None or text_only else ImageProcessor(db_dir=self.rag_engine.chroma_dir)
         
         self.book_cache: Dict[int, Dict[str, Any]] = {}
         self.chapter_cache: Dict[int, str] = {}
@@ -83,6 +85,8 @@ class BookStackSync:
 
     def load_page(self, page_id: int) -> Optional[PageDocument]:
         """Read one page. 404 returns None. Credential, HTTP, and network failures raise SyncError."""
+        if self.approvals is not None and page_id not in self.approvals.digests:
+            return None
         self._require_credentials()
         url = f"{self.bookstack_url}/api/pages/{page_id}"
         try:
@@ -119,7 +123,12 @@ class BookStackSync:
             page_data["url"] = f"{self.external_url}/link/{page_id}"
             html_content = page_data.get("html", "")
             image_descriptions = {}
-            if html_content:
+            if self.approvals is not None and any(
+                has_restricted_marker(str(page_data.get(field) or ""))
+                for field in ("name", "markdown", "html", "book_name", "chapter_name", "shelf_names", "tags_str")
+            ):
+                return None
+            if html_content and self.image_processor is not None:
                 try:
                     image_descriptions = self.image_processor.process_page_images(
                         page_id=page_id,
@@ -139,9 +148,9 @@ class BookStackSync:
                 markdown = self.cleaner.clean_to_markdown(html_content, image_descriptions=image_descriptions)
                 logger.info(f"Page ID {page_id}: Converted HTML content to Markdown with visual context.")
 
-            visuals = self.cleaner.visual_passages(html_content, image_descriptions)
+            visuals = self.cleaner.visual_passages(html_content, image_descriptions) if self.image_processor is not None else []
             text_markdown = self.cleaner.clean_to_markdown(html_content) if visuals else None
-            return PageDocument(
+            page = PageDocument(
                 page_id=int(page_id),
                 name=str(page_data.get("name") or ""),
                 markdown=markdown,
@@ -156,6 +165,7 @@ class BookStackSync:
                 url=str(page_data.get("url") or ""),
                 updated_at=str(page_data.get("updated_at") or ""),
             )
+            return page if self.approvals is None or self.approvals.allows(page) else None
         except SyncError:
             raise
         except Exception as exc:
@@ -198,7 +208,8 @@ class BookStackSync:
         from adaptive.jobs import apply_reconcile
 
         return apply_reconcile(
-            store, indexer, self.load_page, self.list_page_stubs, legacy=self,
+            store, indexer, self.load_page, self.list_page_stubs,
+            legacy=self if self.approvals is None else None, verify_all=self.approvals is not None,
             local_page_ids=store.list_page_ids(bookstack_only=True),
         )
 
