@@ -18,7 +18,7 @@ Only the RAG container changes. BookStack (image sha256:b78cfdc…), MariaDB con
    - policy mode uses its own state dir and collection (`…_egress_v1`); the old index is not touched (rollback-safe).
 4. `docker compose -p bookstack-ai -f /opt/bookstack-ai/docker-compose.yml -f compose.<sha>.yml up -d --no-deps rag_service`
    then verify BookStack/MariaDB container ids and start times unchanged.
-5. Wait for the first full reconcile; `/ready`: ready=true, egress_policy.mode=policy, restricted_indexed_pages=0, vision=true.
+5. Wait for the first full reconcile; `/ready`: ready=true, egress_policy.mode=policy, reconcile_completed=true, restricted_indexed_pages=0, vision=true. `/ready` stays 503 (`checks.egress_reconcile=false`) until one full reconcile has completed; a page whose book cannot be read keeps it failing.
    Log check: pages 22, 23, 28, 30 reported "restricted … will not be indexed".
 6. Webhook events: run `rag_service/deploy/register-page-webhook.php` in the bookstack container to subscribe the new
    events (page_move, chapter_*, book_sort, bookshelf_update…) — changes BookStack webhook config, needs user approval.

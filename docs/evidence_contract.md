@@ -61,6 +61,11 @@ boundary (`adaptive/egress_policy.py`):
    listings for the request and declares the pages behind it.
 7. Without a configured protection mode the guard refuses every provider
    request.
+8. Stored text holds no internal BookStack link URLs; links to restricted or
+   unresolvable entities lose their text too. The guard refuses any internal
+   link that does not point to a declared, bound page.
+9. Every retry and fallback attempt re-verifies each declared page live before
+   it is sent.
 
 ## Automated regression gate
 
