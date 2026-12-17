@@ -756,7 +756,7 @@ class AdaptiveEngine:
                 # The judge found materially different meanings: ask the user instead of saying nothing was found.
                 clarification = self._ask_clarification(
                     query, history_text, ambiguity=str(trace["ambiguity"]),
-                    page_ids=self._chunk_page_ids(trace.get("candidate_chunk_ids") or []),
+                    page_ids=list(trace.get("judged_page_ids") or []),
                 )
                 return self._with_routing(
                     self._finish(clarification, [], "clarify", 1, plan, [], 0, diagnostics),
@@ -801,22 +801,35 @@ class AdaptiveEngine:
             "question, state unsupported facts, cite documents, or name people or contacts."
         )
         prompt = f"{history_text}\nLATEST USER MESSAGE:\n{query}"
+        purpose = "clarify_answer"
         if ambiguity:
-            # The judge's note on why the request is ambiguous; it was written from pages bound for this request.
+            # The judge's note is document-derived: it travels as a document request naming the judged pages, and
+            # in policy mode only when every one of those pages is still bound to this request.
+            page_ids = sorted({int(page_id) for page_id in page_ids or []})
+            if self.policy is not None:
+                binding = current_binding()
+                if not page_ids or binding is None or not all(binding.is_bound(page_id) for page_id in page_ids):
+                    logger.warning("Clarification skipped: the ambiguity note has no bound source pages")
+                    return fixed_text("clarify", query)
+            elif not page_ids:
+                return fixed_text("clarify", query)
+            purpose = "clarify_evidence"
             instruction += " The note from the documentation search says which meanings need to be told apart."
             prompt += f"\n\nAMBIGUITY NOTE FROM THE DOCUMENTATION SEARCH:\n{ambiguity}"
+        else:
+            page_ids = None
         try:
             result = self._invoke_llm(
                 instruction,
                 prompt,
-                "clarify_answer",
+                purpose,
                 contents=[{"role": "user", "parts": [{"text": prompt}]}],
                 tool_config={"functionCallingConfig": {"mode": "NONE"}},
-                page_ids=page_ids or None,
+                page_ids=page_ids,
                 soft_failure=True,
             )
             clarification = (getattr(result, "text", "") or "").strip()
-            if clarification and not _EMAIL.search(clarification):
+            if clarification and not _EMAIL.search(clarification) and not _PAGE_CITATION.search(clarification):
                 return clarification
         except BudgetExhausted:
             pass
@@ -825,12 +838,6 @@ class AdaptiveEngine:
         except Exception:
             logger.warning("Clarification model failed")
         return fixed_text("clarify", query)
-
-    def _chunk_page_ids(self, chunk_ids: List[str]) -> List[int]:
-        """Bound pages behind judged chunks: the clarification declares the pages its ambiguity note came from."""
-        rows = self.store.get_chunks([chunk_id for chunk_id in chunk_ids if chunk_id]) if chunk_ids else {}
-        page_ids = sorted({int(row["page_id"]) for row in rows.values()})
-        return sorted(self._admit_ids(page_ids)) if self.policy is not None else page_ids
 
     def _calls_to_run(self, calls: List[FunctionCall]):
         routes = [call for call in calls if call.name == "route"]
@@ -1059,9 +1066,10 @@ class AdaptiveEngine:
                 if not (
                     library_search and not screenshot_evidence
                     and judgment["coverage"] == "none" and not judgment["followup_query"]
-                ):
+                ) or str(judgment.get("ambiguity") or "").strip():
+                    # An ambiguity is the user's to resolve: ask them rather than judge the same passages again.
                     break
-        return focus_retrieved_evidence(
+        trace = focus_retrieved_evidence(
             self.tools,
             query,
             searches,
@@ -1069,6 +1077,9 @@ class AdaptiveEngine:
             judgment=judgment,
             candidates=candidates,
         )
+        # The pages the judge actually saw: a clarification built from its note declares exactly these.
+        trace["judged_page_ids"] = sorted({int(item["page_id"]) for item in candidates if item.get("page_id") is not None})
+        return trace
 
     def _calls_left(self, needed: int) -> bool:
         left = remaining_model_calls()

@@ -40,7 +40,7 @@ _CHUNK_ID = re.compile(r"[0-9a-f]{32}_p(-?\d+)s\d+")
 _LOCAL_EMBEDDINGS = {"hash-bow", "all-MiniLM-L6-v2"}
 
 # LLM purposes that always carry document content and therefore must name their pages.
-DOCUMENT_PURPOSES = frozenset({"evidence_judge", "answer", "approved_answer", "catalog_answer"})
+DOCUMENT_PURPOSES = frozenset({"evidence_judge", "answer", "approved_answer", "catalog_answer", "clarify_evidence"})
 # Purposes whose prompts hold the user's own text and instructions; any page content in them must be declared.
 CONVERSATION_PURPOSES = frozenset({"tool_select", "tool_answer", "clarify_answer", "conversation"})
 LLM_PURPOSES = DOCUMENT_PURPOSES | CONVERSATION_PURPOSES
