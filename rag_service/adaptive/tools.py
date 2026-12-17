@@ -119,7 +119,8 @@ FUNCTION_DECLARATIONS = [
             "catalog_count: how many books, pages, or shelves the user can access. "
             "catalog_list: one page of accessible books. "
             "calculate: arithmetic. "
-            "greeting: a greeting or small talk. "
+            "greeting: a greeting, thanks, small talk, or a question about the assistant itself "
+            "(what you can do, how to use you). "
             "clarify: the request is genuinely ambiguous. "
             "Do not pass a page id."
         ),
@@ -236,7 +237,9 @@ def gemini_tools(*, include_current_page: bool = True) -> List[Dict[str, Any]]:
             declaration = {
                 **declaration,
                 "description": "Choose an available library, calculation, greeting, or clarification intent. "
-                    "Call this once. Use document for documentation questions.",
+                    "Call this once. Use document for documentation questions. catalog_count and catalog_list "
+                    "answer how many or which books, pages, or shelves the user can access. Use greeting for a "
+                    "greeting, thanks, small talk, or a question about what you can do or how to use you.",
                 "parameters": {**declaration["parameters"], "properties": properties},
             }
         declarations.append(declaration)
