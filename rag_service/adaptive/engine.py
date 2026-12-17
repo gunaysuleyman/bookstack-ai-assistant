@@ -129,7 +129,8 @@ SYSTEM_PROMPT = (
     "Do not claim the documentation has no such procedure unless the passages say that. "
     "Every step you state must be supported by a retrieved passage. "
     "If tool results come from different pages, do not combine them into one procedure. "
-    "Reply in the language of the user question. Do not embed image URLs."
+    "Reply in the language of the user's latest message, whatever that language is, even when the documentation "
+    "is in another language. Do not embed image URLs."
 )
 
 CONVERSATION_PROMPT = (
@@ -526,10 +527,17 @@ class AdaptiveEngine:
         if not has_current_page:
             instructions += " No page is open. Use the library document route for documentation questions."
         if self.settings.multi_query:
+            language = self.settings.document_language
             instructions += (
-                " For the document route, always set query to concise documentation search terms. "
-                "For multilingual questions, use English equivalents for technical terms when the guides are likely "
-                "written in English. Keep the document name and exact project or product identifiers. "
+                f" For the document route, always set query to a standalone search query in {language}, the language "
+                "the documentation is written in, whatever language the user writes in. The user's original words "
+                "are searched separately, so the query should add what they lack. "
+                "Resolve a follow-up message (such as 'what about their phone number?') against the conversation "
+                "history so the query names its subject explicitly. "
+                "When the user describes a symptom or situation instead of a topic, add the documentation topic and "
+                "the responsible role or contact terms a guide would use; for example, a broken computer becomes "
+                "IT support, helpdesk, who to contact, responsible person. "
+                "Keep the document name and exact project or product identifiers. "
                 "Preserve the subject, requested operation, visual type and phase, including words meaning after or before. "
                 "Translate a named workflow stage using its documentation term (such as verification or final check), "
                 "without generalizing it to a synonym or adding a different stage. "

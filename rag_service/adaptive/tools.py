@@ -130,7 +130,12 @@ FUNCTION_DECLARATIONS = [
                 "scope": {"type": "string", "enum": ["current_page", "library"]},
                 "query": {
                     "type": "string",
-                    "description": "Optional restated search query. The original question is kept separately.",
+                    "description": (
+                        "Standalone search query for document and current_page_detail, in the language the "
+                        "documentation is written in (usually English) even when the user writes in another language. "
+                        "Resolve follow-ups from the conversation history; for a symptom, add the topic and the "
+                        "responsible role or contact terms. The user's original question is searched separately."
+                    ),
                 },
                 "expression": {"type": "string", "description": "Arithmetic expression when intent is calculate."},
                 "offset": {"type": "integer", "minimum": 0},
@@ -176,7 +181,10 @@ FUNCTION_DECLARATIONS = [
         "parameters": {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Search query in the user's language."},
+                "query": {
+                    "type": "string",
+                    "description": "Search query in the language the documentation is written in (usually English).",
+                },
                 "limit": {"type": "integer", "description": "Maximum passages to return.", "minimum": 1, "maximum": 20},
             },
             "required": ["query"],

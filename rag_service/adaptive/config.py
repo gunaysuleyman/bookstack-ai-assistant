@@ -75,6 +75,7 @@ class Settings:
     max_active_searches: int = 0
     max_queued_searches: int = 0
     sqlite_search_readers: bool = False
+    document_language: str = "English"
 
 
 def load_settings() -> Settings:
@@ -132,6 +133,7 @@ def load_settings() -> Settings:
         max_active_searches=max(0, int(os.getenv("RAG_MAX_ACTIVE_SEARCHES", "0"))),
         max_queued_searches=max(0, int(os.getenv("RAG_MAX_QUEUED_SEARCHES", "0"))),
         sqlite_search_readers=_flag("ADAPTIVE_SQLITE_READERS"),
+        document_language=os.getenv("ADAPTIVE_DOCUMENT_LANGUAGE", "").strip() or "English",
     )
 
 
