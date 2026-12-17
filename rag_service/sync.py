@@ -381,7 +381,9 @@ class BookStackSync:
             batch, total = data.get("data"), data.get("total")
             if not isinstance(batch, list) or type(total) is not int or (not batch and len(rows) < total):
                 raise SyncError(f"BookStack {kind} list returned invalid pagination")
-            rows.extend(item for item in batch if isinstance(item, dict))
+            if not all(isinstance(item, dict) for item in batch) or len(rows) + len(batch) > total:
+                raise SyncError(f"BookStack {kind} list returned malformed rows")
+            rows.extend(batch)
         return rows
 
     def live_catalog(self, timeout: float = 10.0) -> dict:
