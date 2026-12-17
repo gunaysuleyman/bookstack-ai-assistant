@@ -6,7 +6,9 @@ from typing import Any, Callable, Dict, List, Optional
 
 from adaptive.config import Settings
 from adaptive.contracts import AuthorizationScope, EvidenceAssessment, PageDocument, QueryPlan, RetrievalCandidate, SyncError
-from adaptive.egress_policy import EgressBinding, EgressDenied, EgressPolicy, bind_egress, current_binding, has_marker
+from adaptive.egress_policy import (
+    EgressBinding, EgressDenied, EgressPolicy, bind_egress, current_binding, has_marker, normalize_text,
+)
 from adaptive.hybrid import HybridSearcher, dedupe_candidates, rank_candidates
 from adaptive.language import fixed_text, small_talk_reply
 from adaptive.packer import pack_context
@@ -109,6 +111,10 @@ def _literal_title_reference(query: str) -> tuple[str, ...]:
     if any(not word[0].isupper() and not word.isdecimal() and word not in _TITLE_CONNECTORS for word in words):
         return ()
     return _literal_title_words(name)
+
+
+def _comparable(text: Any) -> str:
+    return " ".join(normalize_text(text).casefold().split())
 
 
 def _conversation_text(text: str, fallback: str) -> str:
@@ -228,9 +234,12 @@ class AdaptiveEngine:
         current_page: Optional[dict] = None,
         history: Optional[List[dict]] = None,
         diagnostics: bool = False,
+        client_page: Optional[dict] = None,
     ) -> dict:
+        """``client_page``: the open page exactly as the client named it (policy mode only), checked for restricted
+        titles echoed in the question; ``current_page`` is the server-verified open page."""
         try:
-            result = self._answer_guarded(query, scope, current_page, history, diagnostics)
+            result = self._answer_guarded(query, scope, current_page, history, diagnostics, client_page)
         except ApprovedAnswerUnavailable as exc:
             if not exc.answer:
                 exc.answer = fixed_text("unavailable", query)
@@ -249,7 +258,7 @@ class AdaptiveEngine:
             result["evidence_page_ids"] = []
         return result
 
-    def _answer_guarded(self, query, scope, current_page, history, diagnostics: bool) -> dict:
+    def _answer_guarded(self, query, scope, current_page, history, diagnostics: bool, client_page=None) -> dict:
         deadline_s = remaining_request_seconds(self.settings.request_deadline_s)
         budget = CallBudget(self.settings.max_model_calls, deadline_s, now=self._clock)
         reads = self.store.search_reads() if self.settings.sqlite_search_readers else nullcontext()
@@ -258,7 +267,9 @@ class AdaptiveEngine:
                 return self._answer_bound(query, scope, current_page, history, diagnostics, budget)
             binding = EgressBinding(admit=self._bind_live_page)
             with bind_egress(binding):
-                result = self._answer_bound(query, scope, current_page, history, diagnostics, budget)
+                result = self._answer_bound(
+                    query, scope, current_page, history, diagnostics, budget, client_page=client_page,
+                )
             if binding.provider_failed:
                 raise ApprovedAnswerUnavailable
             if binding.denied:
@@ -423,6 +434,24 @@ class AdaptiveEngine:
             return None
         return {"page_id": page_id, "title": str(state["title"] or ""), "url": str(state["url"] or ""), "is_page": True}
 
+    def _restricted_open_page_names(self, client_page, current_page) -> List[str]:
+        """Titles of the page the client says is open when that page is restricted (or cannot be verified)."""
+        page_id = self._current_page_id(client_page)
+        if page_id is None or (current_page is not None and self._current_page_id(current_page) == page_id):
+            return []
+        live = self._live_page(page_id)  # None for a restricted, missing or unreadable page
+        if live is not None and self.policy.allows(live):
+            return []  # allowed, only outside this user's scope or not indexed yet: its title is not restricted
+        names = [str((client_page or {}).get("title") or "")]
+        if live is not None:
+            names.append(live.name)
+        else:
+            # The page reader withholds restricted pages; BookStack's page listing still names them.
+            listed = ((self._live_catalog() or {}).get("pages") or {}).get(page_id)
+            if listed:
+                names.append(str(listed.get("name") or ""))
+        return [name for name in (_comparable(item) for item in names) if len(name) >= 3]
+
     @staticmethod
     def _user_history(history: Optional[List[dict]]) -> List[dict]:
         # Assistant turns are model output and are never re-sent; user turns with a restricted marker are dropped.
@@ -432,16 +461,27 @@ class AdaptiveEngine:
             if item.get("role") == "user" and not has_marker(item.get("content") or "")
         ]
 
-    def _answer_bound(self, query, scope, current_page, history, diagnostics: bool, budget: CallBudget) -> dict:
-        small_talk = small_talk_reply(query)
+    def _answer_bound(
+        self, query, scope, current_page, history, diagnostics: bool, budget: CallBudget, client_page=None,
+    ) -> dict:
+        if self.policy is not None and has_marker(query):
+            return self._finish(_missing_answer(query), [], "restricted", 0, route_query(query), [], 0, diagnostics)
+        small_talk = small_talk_reply(query, images=self.settings.visual_index)
         if small_talk is not None:
             # A message that is only a greeting or thanks: reply in its language without a model call.
             return self._finish(small_talk, [], "conversation", 0, route_query(query), [], 0, diagnostics)
         if self.policy is not None:
-            if has_marker(query):
-                return self._finish(_missing_answer(query), [], "restricted", 0, route_query(query), [], 0, diagnostics)
             history = self._user_history(history)
             current_page = self._policy_current_page(current_page, scope)
+            restricted = self._restricted_open_page_names(client_page, current_page)
+            if restricted:
+                if any(name in _comparable(query) for name in restricted):
+                    # The question repeats the title of an open page that may not leave the service.
+                    return self._finish(_missing_answer(query), [], "restricted", 0, route_query(query), [], 0, diagnostics)
+                history = [
+                    item for item in history
+                    if not any(name in _comparable(item.get("content") or "") for name in restricted)
+                ]
         if self.approvals is not None:
             ids = [page_id for page_id in self.approvals.digests if scope.allows(page_id)]
             approved = self._approved_snapshots(ids)

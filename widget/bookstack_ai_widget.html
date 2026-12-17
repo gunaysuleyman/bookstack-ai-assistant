@@ -585,7 +585,7 @@
         lengthTitle: "Conversation Length Notice",
         lengthBody: "This conversation has reached an extended length ({count} questions). To ensure the highest speed, accuracy, and topic focus, starting a new chat session is recommended.",
         startNewChat: "🔄 Start New Chat",
-        summarizePrompt: "Summarize the active page \"{title}\" and list its key steps"
+        summarizePrompt: "Summarize the active page and list its key steps"
       },
       tr: {
         fab: "✨ Yapay Zekâya Sor & Özetle",
@@ -613,7 +613,7 @@
         lengthTitle: "Sohbet Uzunluğu Bildirimi",
         lengthBody: "Bu sohbet uzun bir noktaya ulaştı ({count} soru). En iyi hız, doğruluk ve konu odağı için yeni bir sohbet başlatmanız önerilir.",
         startNewChat: "🔄 Yeni Sohbet Başlat",
-        summarizePrompt: "Açık sayfayı (\"{title}\") özetle ve temel adımlarını listele"
+        summarizePrompt: "Açık sayfayı özetle ve temel adımlarını listele"
       }
     };
 
@@ -1225,8 +1225,8 @@
       if (summarizeBtn) {
         summarizeBtn.addEventListener("click", function (e) {
           e.preventDefault();
-          const pageCtx = getCurrentPageContext();
-          sendQuestion(t("summarizePrompt", { title: pageCtx.title }));
+          // No page title in the question: the server attaches the verified open page (titles can be restricted).
+          sendQuestion(t("summarizePrompt"));
         });
       }
 

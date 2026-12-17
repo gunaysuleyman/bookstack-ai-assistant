@@ -595,12 +595,15 @@ def ai_search(payload: SearchQuery, x_rag_token: Optional[str] = Header(None)):
     diagnostics = service_token_ok(x_rag_token, settings.service_secret)
     with collect_turn_usages() as usages:
         if settings.mode == "on" and adaptive_engine is not None:
+            # Policy mode also sees the open page as the client named it, to keep a restricted title from leaving.
+            policy_extra = {"client_page": payload.current_page} if egress_policy is not None else {}
             result = adaptive_engine.answer(
                 payload.query,
                 scope,
                 current_page=current_page,
                 history=history_dicts,
                 diagnostics=diagnostics,
+                **policy_extra,
             )
         else:
             result = _legacy_answer(payload, current_page, allowed, history_dicts)
