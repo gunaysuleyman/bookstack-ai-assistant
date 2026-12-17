@@ -647,16 +647,21 @@
         .replace(/"/g, "&quot;");
     }
 
-    function safeUrl(url) {
+    // Returns an http(s) or same-origin path URL, or "" for anything else (javascript:, data:, //host).
+    function safeHref(url) {
       const trimmed = String(url || "").trim();
-      if (trimmed.charAt(0) === "/" && trimmed.charAt(1) !== "/") return escapeHtml(trimmed);
+      if (trimmed.charAt(0) === "/" && trimmed.charAt(1) !== "/" && trimmed.charAt(1) !== "\\") return trimmed;
       try {
         const parsed = new URL(trimmed);
-        if (parsed.protocol === "http:" || parsed.protocol === "https:") return escapeHtml(parsed.href);
+        if (parsed.protocol === "http:" || parsed.protocol === "https:") return parsed.href;
       } catch (e) {
         return "";
       }
       return "";
+    }
+
+    function safeUrl(url) {
+      return escapeHtml(safeHref(url));
     }
 
     function renderInline(text) {
@@ -1066,12 +1071,16 @@
             sourcesDiv.appendChild(titleDiv);
 
             data.sources.forEach(src => {
-              const a = document.createElement("a");
-              a.className = "ai-chip";
-              a.href = src.url;
-              a.target = "_blank";
-              a.innerText = "📄 " + (src.title || "Article");
-              sourcesDiv.appendChild(a);
+              const href = safeHref(src.url);
+              const chip = document.createElement(href ? "a" : "span");
+              chip.className = "ai-chip";
+              if (href) {
+                chip.href = href;
+                chip.target = "_blank";
+                chip.rel = "noopener noreferrer";
+              }
+              chip.innerText = "📄 " + (src.title || "Article");
+              sourcesDiv.appendChild(chip);
             });
 
             loadingMsg.appendChild(sourcesDiv);
