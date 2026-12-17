@@ -25,7 +25,7 @@ _NON_VECTOR_RESERVE_S = 12.0
 @dataclass
 class _VectorBudget:
     latest: float
-    cutoff: Optional[float] = None
+    remaining: float = _VECTOR_SEARCH_CAP_S
 
 
 _vector_budget: ContextVar[Optional[_VectorBudget]] = ContextVar("rag_vector_budget", default=None)
@@ -69,20 +69,20 @@ def bind_vector_search_budget(request_seconds: float):
 
 @contextmanager
 def vector_search_budget():
-    """Share one cooperative time limit across a request's vector searches."""
+    """Charge vector search time while preserving the overall deadline and reserve."""
     budget = _vector_budget.get()
     if budget is None:
         yield
         return
-    if budget.cutoff is None:
-        budget.cutoff = min(time.monotonic() + _VECTOR_SEARCH_CAP_S, budget.latest)
-    token = _request_deadline.set(budget.cutoff)
+    started = time.monotonic()
+    token = _request_deadline.set(min(started + budget.remaining, budget.latest))
     try:
         remaining_request_seconds()
         yield
         remaining_request_seconds()
     finally:
         _request_deadline.reset(token)
+        budget.remaining -= time.monotonic() - started
 
 
 class SearchAdmission:
