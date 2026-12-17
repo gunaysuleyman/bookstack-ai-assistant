@@ -1,7 +1,10 @@
+import atexit
 import hashlib
 import math
 import os
 import re
+from contextlib import nullcontext
+from threading import Lock
 from typing import Dict, List
 
 import httpx
@@ -15,6 +18,17 @@ from adaptive.provider import redact_secrets
 
 _TOKEN = re.compile(r"\w+", re.UNICODE)
 OPENAI_EMBEDDING_MODELS = {"text-embedding-3-small", "text-embedding-3-large"}
+_openai_client_lock = Lock()
+_openai_client: httpx.Client | None = None
+
+
+def _shared_openai_client() -> httpx.Client:
+    global _openai_client
+    with _openai_client_lock:
+        if _openai_client is None:
+            _openai_client = httpx.Client()
+            atexit.register(_openai_client.close)
+        return _openai_client
 
 
 class HashEmbeddingFunction(EmbeddingFunction[Documents]):
@@ -172,6 +186,8 @@ class OpenAIEmbeddingFunction(EmbeddingFunction[Documents]):
         self.model_id = model_id
         self.api_key = api_key or os.getenv("OPENAI_API_KEY", "")
         self.transport = transport
+        if self.api_key and self.transport is None:
+            _shared_openai_client()
 
     @staticmethod
     def name() -> str:
@@ -194,7 +210,11 @@ class OpenAIEmbeddingFunction(EmbeddingFunction[Documents]):
             raise RuntimeError("OPENAI_API_KEY is required for OpenAI embeddings")
 
         vectors = []
-        with httpx.Client(timeout=remaining_request_seconds(60.0), transport=self.transport) as client:
+        client_context = (
+            nullcontext(_shared_openai_client()) if self.transport is None
+            else httpx.Client(transport=self.transport)
+        )
+        with client_context as client:
             for start in range(0, len(input), 32):
                 batch = [text if text and text.strip() else " " for text in input[start:start + 32]]
                 try:
@@ -202,6 +222,7 @@ class OpenAIEmbeddingFunction(EmbeddingFunction[Documents]):
                         "https://api.openai.com/v1/embeddings",
                         headers={"Authorization": f"Bearer {self.api_key}"},
                         json={"model": self.model_id, "input": batch, "encoding_format": "float"},
+                        timeout=remaining_request_seconds(60.0),
                     )
                     response.raise_for_status()
                     rows = sorted(response.json()["data"], key=lambda row: row["index"])
