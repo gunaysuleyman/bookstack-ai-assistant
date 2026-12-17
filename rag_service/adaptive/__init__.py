@@ -3,5 +3,7 @@
 # pc-v3: embedded text carries a page/book/chapter breadcrumb (chunking.breadcrumb); requires a re-embed.
 # pc-v4: internal BookStack links are removed or neutralised at ingest (internal_links); stored chunks from
 # pc-v3 may still hold raw links, which the egress guard refuses, so they must be rebuilt.
-SCHEMA_VERSION = "pc-v4"
+# pc-v5: policy page text comes from rendered HTML only with allowlisted link text; pc-v4 chunks could hold
+# raw-markdown links that the old parser missed, so they are rebuilt too.
+SCHEMA_VERSION = "pc-v5"
 INDEX_VERSION = "adaptive-2"
