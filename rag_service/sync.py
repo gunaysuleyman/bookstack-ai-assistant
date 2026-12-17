@@ -20,6 +20,7 @@ class BookStackSync:
         self.cleaner = HTMLCleaner()
         self.rag_engine = rag_engine
         self.approvals = approvals
+        self.require_fresh_parents = approvals is not None or text_only
         self.image_processor = None if approvals is not None or text_only else ImageProcessor(db_dir=self.rag_engine.chroma_dir)
         
         self.book_cache: Dict[int, Dict[str, Any]] = {}
@@ -39,7 +40,7 @@ class BookStackSync:
         """Fetches parent book title and associated shelf names with caching."""
         if not book_id:
             return {"book_name": "General Library", "shelf_name": "General Shelf", "shelf_names": []}
-        if book_id in self.book_cache:
+        if not self.require_fresh_parents and book_id in self.book_cache:
             return self.book_cache[book_id]
         try:
             url = f"{self.bookstack_url}/api/books/{book_id}"
@@ -57,11 +58,14 @@ class BookStackSync:
                             names.append(str(shelf["name"]))
                 sname = " | ".join(names) if names else "General Shelf"
                 res_dict = {"book_name": bname, "shelf_name": sname, "shelf_names": names}
-                self.book_cache[book_id] = res_dict
+                if not self.require_fresh_parents:
+                    self.book_cache[book_id] = res_dict
                 return res_dict
         except Exception as e:
             logger.warning(f"Could not fetch book {book_id}: {e}")
         
+        if self.require_fresh_parents:
+            raise SyncError(f"Could not verify BookStack book {book_id}")
         res_dict = {"book_name": f"Book #{book_id}", "shelf_name": "General Shelf", "shelf_names": []}
         self.book_cache[book_id] = res_dict
         return res_dict
@@ -70,27 +74,30 @@ class BookStackSync:
         """Fetches chapter title by chapter_id with caching."""
         if not chapter_id:
             return "General Chapter"
-        if chapter_id in self.chapter_cache:
+        if not self.require_fresh_parents and chapter_id in self.chapter_cache:
             return self.chapter_cache[chapter_id]
         try:
             url = f"{self.bookstack_url}/api/chapters/{chapter_id}"
             res = client.get(url, headers=self._get_headers())
             if res.status_code == 200:
                 name = res.json().get("name", f"Chapter #{chapter_id}")
-                self.chapter_cache[chapter_id] = name
+                if not self.require_fresh_parents:
+                    self.chapter_cache[chapter_id] = name
                 return name
         except Exception as e:
             logger.warning(f"Could not fetch chapter {chapter_id}: {e}")
+        if self.require_fresh_parents:
+            raise SyncError(f"Could not verify BookStack chapter {chapter_id}")
         return f"Chapter #{chapter_id}"
 
-    def load_page(self, page_id: int) -> Optional[PageDocument]:
+    def load_page(self, page_id: int, timeout: float = 30.0) -> Optional[PageDocument]:
         """Read one page. 404 returns None. Credential, HTTP, and network failures raise SyncError."""
         if self.approvals is not None and page_id not in self.approvals.digests:
             return None
         self._require_credentials()
         url = f"{self.bookstack_url}/api/pages/{page_id}"
         try:
-            with httpx.Client(timeout=30.0) as client:
+            with httpx.Client(timeout=timeout) as client:
                 res = client.get(url, headers=self._get_headers())
                 if res.status_code == 404:
                     logger.info(f"Page {page_id} not found in BookStack.")

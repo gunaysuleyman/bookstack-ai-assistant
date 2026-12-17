@@ -66,7 +66,9 @@ def _build_adaptive() -> None:
     embedding = build_embedding(settings.embedding_model_id)
     vectors = VectorIndex(settings.chroma_dir, settings.adaptive_collection, embedding)
     adaptive_indexer = Indexer(state_store, vectors, settings, approvals)
-    adaptive_engine = AdaptiveEngine(state_store, vectors, settings, llm=_adaptive_llm, approvals=approvals)
+    adaptive_engine = AdaptiveEngine(
+        state_store, vectors, settings, llm=_adaptive_llm, approvals=approvals, page_loader=sync_engine.load_page,
+    )
 
 
 def _adaptive_llm(system_instruction: str, user_prompt: str, purpose: str, **kwargs):
@@ -81,7 +83,7 @@ def _adaptive_llm(system_instruction: str, user_prompt: str, purpose: str, **kwa
     result = complete_llm(
         provider=rag_engine.provider,
         model=rag_engine.gemini_model,
-        fallbacks=rag_engine.gemini_fallbacks,
+        fallbacks=[] if purpose == "approved_answer" else rag_engine.gemini_fallbacks,
         api_key=rag_engine.gemini_key,
         openai_model=rag_engine.openai_model,
         openai_key=rag_engine.openai_key,
@@ -90,7 +92,7 @@ def _adaptive_llm(system_instruction: str, user_prompt: str, purpose: str, **kwa
         user_prompt=user_prompt,
         purpose=purpose,
         timeout_s=float(os.getenv("LLM_TIMEOUT_SECONDS", "90" if rag_engine.openai_reasoning else "30")),
-        max_retries=0 if purpose in {"tool_select", "tool_answer"} else 2,
+        max_retries=0 if purpose in {"tool_select", "tool_answer", "approved_answer"} else 2,
         contents=kwargs.get("contents"),
         tools=kwargs.get("tools"),
         tool_config=kwargs.get("tool_config"),

@@ -1,4 +1,5 @@
 import hashlib
+import html
 import json
 import os
 import re
@@ -10,11 +11,11 @@ from adaptive.config import Settings
 from adaptive.contracts import PageDocument
 
 
-_RESTRICTED = re.compile(r"\b2029\b|\bfr[\s_-]*zz\b", re.IGNORECASE)
+_RESTRICTED = re.compile(r"(?<!\d)2029(?!\d)|(?<![a-z])fr[\s_-]*zz(?![a-z])", re.IGNORECASE)
 
 
 def has_restricted_marker(text: str) -> bool:
-    return bool(_RESTRICTED.search(unicodedata.normalize("NFKC", text)))
+    return bool(_RESTRICTED.search(unicodedata.normalize("NFKC", html.unescape(text))))
 
 
 def approval_digest(page: PageDocument) -> str:

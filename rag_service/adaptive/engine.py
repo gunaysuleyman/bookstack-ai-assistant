@@ -5,7 +5,7 @@ import re
 from typing import Any, Callable, Dict, List, Optional
 
 from adaptive.config import Settings
-from adaptive.contracts import AuthorizationScope, EvidenceAssessment, PageDocument, QueryPlan, RetrievalCandidate
+from adaptive.contracts import AuthorizationScope, EvidenceAssessment, PageDocument, QueryPlan, RetrievalCandidate, SyncError
 from adaptive.hybrid import HybridSearcher, dedupe_candidates, rank_candidates
 from adaptive.packer import pack_context
 from adaptive.provider import BudgetExhausted, CallBudget, FunctionCall, bind_budget, function_response_content, remaining_model_calls
@@ -167,13 +167,17 @@ class AdaptiveEngine:
         reranker: Optional[Callable[[str, str], float]] = None,
         clock=None,
         approvals: Optional[RevisionApprovals] = None,
+        page_loader: Optional[Callable[[int, float], Optional[PageDocument]]] = None,
     ):
         self.store = store
         self.vectors = vectors
         self.settings = settings
         self.llm = llm
         self.reranker = reranker
+        if approvals is not None and page_loader is None:
+            raise ValueError("Revision approvals require a fresh BookStack reader")
         self.approvals = approvals
+        self.page_loader = page_loader
         self.searcher = HybridSearcher(
             store, vectors, acl_batch=settings.acl_batch, hierarchy_search=settings.hierarchy_search,
         )
@@ -224,6 +228,8 @@ class AdaptiveEngine:
         except BudgetExhausted:
             selected, extra_rounds, stop_reason = [], 0, "budget"
         selected = self._keep_grounded(query, selected, self._current_page_id(current_page))
+        if self.approvals is not None:
+            selected = self._fresh_approved_candidates(selected, budget)
         if not selected and stop_reason != "budget":
             stop_reason = "missing"
         package = pack_context(
@@ -243,6 +249,21 @@ class AdaptiveEngine:
         answer = self._compose(query, package, history or [], stop_reason)
         sources = self._sources(package.selected, scope)
         return self._finish(answer, sources, stop_reason, extra_rounds, plan, [], package.estimated_tokens, diagnostics)
+
+    def _fresh_approved_candidates(self, selected, budget):
+        verified = set()
+        for page_id in dict.fromkeys(item.page_id for item in selected):
+            try:
+                budget.check_time()
+                page = self.page_loader(page_id, remaining_request_seconds(3.0))
+            except SyncError:
+                logger.warning("Could not verify approved BookStack page %s", page_id)
+                continue
+            except BudgetExhausted:
+                return []
+            if page is not None and page.page_id == page_id and self.approvals.allows(page):
+                verified.add(page_id)
+        return [item for item in selected if item.page_id in verified]
 
     def _approved_snapshots(self, page_ids):
         snapshots = {}

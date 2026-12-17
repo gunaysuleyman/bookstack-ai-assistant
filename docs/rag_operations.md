@@ -32,7 +32,7 @@ Webhook URL örneği:
 
 Özel yönetici konsolunda, hedef RAG servisinin BookStack bağlantı ayarlarıyla `python -m adaptive.review_revision 42 --show-text` çalıştırın. Bu komut dış sağlayıcıya bağlanmadan incelenecek metni ve özetini gösterir. Yalnız incelenip onaylanan revizyonun özetini dosyaya koyun. İşaretli içerik için onay özeti üretilmez. Dosyayı yayımlamadan önce onayları doğrulayın. Değişen dosya için RAG’i yeniden başlatıp `/api/sync` ile uzlaştırın.
 
-Onay modunda RAG, mevcut indeksin yanında ayrı `approved-revisions` durum dizini kullanır. Soru ve sohbet geçmişi yerel kalır. Görseller dışarı gönderilmez. Model çağrısı yalnız onaylı revizyondan doğrulanmış metin parçalarını alır. Değişiklik bildirimi işlendiğinde önceki revizyon kullanımdan kalkar. Yeni sürüm ayrı onay ister.
+Onay modunda RAG, mevcut indeksin yanında ayrı `approved-revisions` durum dizini kullanır. Soru ve sohbet geçmişi yerel kalır. Görseller dışarı gönderilmez. Model çağrısı yalnız onaylı revizyondan doğrulanmış metin parçalarını alır. RAG, cevapta kullanılacak sayfayı ve üst belge bilgilerini BookStack’ten yeniden okuyup onayı doğrular. Okuma başarısız olursa o sayfayı cevap dışında tutar. Değişiklik bildirimi işlendiğinde önceki revizyon indekste de kullanımdan kalkar. Yeni sürüm ayrı onay ister.
 
 Webhook’u etkinleştirmeden önce `/ready` çıktısında `revision_approval_required` doğru ve `approved_active_pages` sıfırdan büyük olmalı. BookStack’in çalışan yapılandırması `http://rag_service:8000/api/webhook` adresine izin vermeli. Mevcut RAG konteynerinin webhook anahtarını yazdırmadan, aday checkout içinde şu komutla aboneliği kurabilirsiniz:
 
