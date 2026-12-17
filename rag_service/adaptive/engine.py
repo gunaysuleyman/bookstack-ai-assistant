@@ -8,6 +8,7 @@ from adaptive.config import Settings
 from adaptive.contracts import AuthorizationScope, EvidenceAssessment, PageDocument, QueryPlan, RetrievalCandidate, SyncError
 from adaptive.egress_policy import EgressBinding, EgressDenied, EgressPolicy, bind_egress, current_binding, has_marker
 from adaptive.hybrid import HybridSearcher, dedupe_candidates, rank_candidates
+from adaptive.language import fixed_text
 from adaptive.packer import pack_context
 from adaptive.provider import BudgetExhausted, CallBudget, FunctionCall, bind_budget, function_response_content, remaining_model_calls
 from adaptive.request_limits import RequestDeadlineExceeded, bind_vector_search_budget, remaining_request_seconds
@@ -140,24 +141,12 @@ CONVERSATION_PROMPT = (
 )
 
 
-def _looks_turkish(query: str) -> bool:
-    return bool(re.search(r"[çğıöşü]|\b(nasıl|kim|nerede|hangi|maaş)\b", query.lower()))
-
-
 def _missing_answer(query: str) -> str:
-    return (
-        "Bu soru için erişebildiğiniz belgelerde yeterli bilgi bulamadım."
-        if _looks_turkish(query)
-        else "I could not find enough documentation you can access for this question."
-    )
+    return fixed_text("missing", query)
 
 
 def _search_unavailable(query: str) -> str:
-    return (
-        "Aramayı şu anda tamamlayamadım. Lütfen tekrar deneyin."
-        if _looks_turkish(query)
-        else "I couldn't complete the search right now. Please try again."
-    )
+    return fixed_text("search_unavailable", query)
 
 
 class ApprovedAnswerUnavailable(Exception):
