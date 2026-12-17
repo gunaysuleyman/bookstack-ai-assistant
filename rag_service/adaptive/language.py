@@ -1,8 +1,11 @@
 """Language choice for the few deterministic texts the service writes itself.
 
 Model answers follow the language of the user's latest message by instruction. Only fixed fallback texts (nothing
-found, search unavailable) need a local choice: Turkish when the message is clearly Turkish, English otherwise.
-German ü/ö or French ç alone do not make a message Turkish.
+found, search unavailable, greeting fallback) need a local choice: Turkish when the message is clearly Turkish,
+English otherwise. German ü/ö or French ç alone do not make a message Turkish.
+
+A message that is only a greeting or thanks ("hi", "merhaba", "danke") is answered without a model call; the word
+itself names the language, so the reply is in the user's language for every language listed in ``_SMALL_TALK``.
 """
 import re
 import unicodedata
@@ -24,7 +27,45 @@ _ENGLISH_WORDS = frozenset(
     """.split()
 )
 
+_CAPABILITIES = {
+    "en": "Hello! I can search the documentation you have access to and answer your questions about it, including "
+          "what its images and screenshots show. I can also tell you which books and shelves you can see. "
+          "What would you like to know?",
+    "tr": "Merhaba! Erişiminiz olan belgelerde arama yapıp sorularınızı yanıtlayabilirim; belgelerdeki görsellerde "
+          "ve ekran görüntülerinde gösterilenler de buna dahil. Görebildiğiniz kitapları ve rafları da "
+          "söyleyebilirim. Ne öğrenmek istersiniz?",
+    "de": "Hallo! Ich kann die Dokumentation durchsuchen, auf die Sie Zugriff haben, und Ihre Fragen dazu "
+          "beantworten, auch zu dem, was Bilder und Screenshots darin zeigen. Außerdem kann ich Ihnen sagen, "
+          "welche Bücher und Regale Sie sehen können. Was möchten Sie wissen?",
+    "fr": "Bonjour ! Je peux rechercher dans la documentation à laquelle vous avez accès et répondre à vos "
+          "questions, y compris sur ce que montrent ses images et captures d'écran. Je peux aussi vous indiquer "
+          "les livres et les étagères que vous pouvez consulter. Que souhaitez-vous savoir ?",
+    "es": "¡Hola! Puedo buscar en la documentación a la que tiene acceso y responder a sus preguntas sobre ella, "
+          "incluido lo que muestran sus imágenes y capturas de pantalla. También puedo indicarle qué libros y "
+          "estanterías puede ver. ¿Qué le gustaría saber?",
+    "it": "Ciao! Posso cercare nella documentazione a cui hai accesso e rispondere alle tue domande, anche su ciò "
+          "che mostrano le immagini e gli screenshot. Posso anche dirti quali libri e scaffali puoi vedere. "
+          "Cosa vorresti sapere?",
+}
+
 TEXTS = {
+    "greeting": _CAPABILITIES,
+    "thanks": {
+        "en": "You're welcome! Let me know if you have another question about the documentation.",
+        "tr": "Rica ederim! Belgelerle ilgili başka bir sorunuz olursa yardımcı olmaktan memnuniyet duyarım.",
+        "de": "Gern geschehen! Melden Sie sich, wenn Sie noch eine Frage zur Dokumentation haben.",
+        "fr": "Avec plaisir ! N'hésitez pas si vous avez une autre question sur la documentation.",
+        "es": "¡De nada! Avíseme si tiene otra pregunta sobre la documentación.",
+        "it": "Prego! Fammi sapere se hai un'altra domanda sulla documentazione.",
+    },
+    "clarify": {
+        "en": "Could you tell me a little more about what you are looking for?",
+        "tr": "Ne aradığınızı biraz daha açabilir misiniz?",
+    },
+    "unavailable": {
+        "en": "The AI assistant is temporarily unavailable. Please try again in a moment.",
+        "tr": "Yapay zekâ asistanı şu anda yanıt veremiyor. Lütfen birazdan tekrar deneyin.",
+    },
     "missing": {
         "en": "I could not find enough documentation you can access for this question.",
         "tr": "Bu soru için erişebildiğiniz belgelerde yeterli bilgi bulamadım.",
@@ -57,3 +98,44 @@ def detect_language(text: str) -> str:
 def fixed_text(key: str, user_text: str) -> str:
     texts = TEXTS[key]
     return texts.get(detect_language(user_text), texts["en"])
+
+
+# Whole-message greetings and thanks, compared without accents, case or punctuation.
+_SMALL_TALK = {
+    "greeting": {
+        "en": "hi|hello|hey|hiya|hi there|hello there|hey there|good morning|good afternoon|good evening",
+        "tr": "merhaba|merhabalar|selam|selamlar|slm|mrb|gunaydin|iyi gunler|iyi aksamlar",
+        "de": "hallo|guten morgen|guten tag|guten abend|servus|moin",
+        "fr": "bonjour|bonsoir|salut|coucou",
+        "es": "hola|buenos dias|buenas tardes|buenas noches",
+        "it": "ciao|buongiorno|buonasera",
+    },
+    "thanks": {
+        "en": "thanks|thank you|thanks a lot|thank you very much|thanks so much|many thanks|thx|ty",
+        "tr": "tesekkurler|tesekkur ederim|cok tesekkurler|cok tesekkur ederim|sagol|sag ol|sagolun|tsk",
+        "de": "danke|danke schon|danke sehr|vielen dank",
+        "fr": "merci|merci beaucoup",
+        "es": "gracias|muchas gracias",
+        "it": "grazie|grazie mille",
+    },
+}
+_SMALL_TALK_INDEX = {
+    phrase: (kind, language)
+    for kind, languages in _SMALL_TALK.items()
+    for language, phrases in languages.items()
+    for phrase in phrases.split("|")
+}
+
+
+def small_talk_reply(text: str):
+    """The fixed reply for a message that is only a greeting or thanks, in its language; otherwise None."""
+    words = [_plain(word.casefold()) for word in _WORD.findall(text or "") if not word.isdigit()]
+    if not words or len(words) > 5 or any(len(word) > 20 for word in words):
+        return None
+    if re.search(r"\d", text or ""):
+        return None
+    found = _SMALL_TALK_INDEX.get(" ".join(words))
+    if found is None:
+        return None
+    kind, language = found
+    return TEXTS[kind][language]
