@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from adaptive.auth import AuthFailure, assert_fresh, scope_from_payload, service_token_ok, verify_signed_payload
 from adaptive.config import load_settings, manifest
 from adaptive.contracts import AuthorizationScope
-from adaptive.egress_policy import configure_egress, external_provider_configured
+from adaptive.egress_policy import active_guard, configure_egress, external_provider_configured
 from adaptive.embeddings import build_embedding
 from adaptive.engine import AdaptiveEngine, ApprovedAnswerUnavailable
 from adaptive.hybrid import VectorSearchUnavailable
@@ -43,6 +43,9 @@ logger = logging.getLogger("RAGService")
 # Exactly one protection mode: the egress policy, the legacy revision manifest, or no external provider at all.
 egress_setup = configure_egress(load_settings())
 settings, approvals, egress_policy = egress_setup.settings, egress_setup.approvals, egress_setup.policy
+if egress_policy is not None:
+    # httpx logs every request URL at INFO; slug lookups would put restricted slugs into the service log.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 guarded = approvals is not None or egress_policy is not None
 search_admission = (
     SearchAdmission(settings.max_active_searches, settings.max_queued_searches)
@@ -79,7 +82,10 @@ def _build_adaptive() -> None:
         return
     embedding = build_embedding(settings.embedding_model_id)
     vectors = VectorIndex(settings.chroma_dir, settings.adaptive_collection, embedding)
-    adaptive_indexer = Indexer(state_store, vectors, settings, approvals, policy=egress_policy)
+    adaptive_indexer = Indexer(
+        state_store, vectors, settings, approvals, policy=egress_policy,
+        live_loader=_live_page_metadata if egress_policy is not None else None,
+    )
     page_loader = sync_engine.load_page if egress_policy is None else _live_page_metadata
     adaptive_engine = AdaptiveEngine(
         state_store, vectors, settings, llm=_adaptive_llm, approvals=approvals, page_loader=page_loader,
@@ -324,11 +330,27 @@ def _handle_job(job) -> None:
             _refresh_book(int(book_id))
 
 
+def _refresh_restricted_identifiers(force: bool = False) -> None:
+    """Load the guard's denylist from the policy and BookStack's live catalog (counts only are ever logged)."""
+    guard = active_guard()
+    if guard is None or egress_policy is None or (guard.denylist.loaded and not force):
+        return
+    guard.denylist.replace(sync_engine.restricted_identifiers())
+    logger.info("Egress denylist refreshed: %s", guard.denylist.summary())
+
+
 def _handle_policy_job(job) -> None:
     if adaptive_indexer is None or not settings.adaptive_indexing:
         raise RuntimeError("Egress policy jobs require adaptive indexing")
     if job.page_id < 0:
         raise RuntimeError("The egress policy accepts only BookStack pages")
+    # A full reconcile and container changes rebuild the denylist; other jobs only make sure it is loaded.
+    # A page that was restricted may have moved out: its name must leave the denylist before it is indexed.
+    guard = active_guard()
+    formerly_restricted = guard is not None and job.page_id > 0 and guard.denylist.has_page(job.page_id)
+    _refresh_restricted_identifiers(
+        force=job.event in {"full_reconcile", "book_refresh", "chapter_refresh"} or formerly_restricted,
+    )
     if job.event in {"page_upsert", "page_delete"}:
         apply_page_job(job, adaptive_indexer, sync_engine.load_page, trust_payload=False)
         _after_policy_page_job(job.page_id)
@@ -413,9 +435,16 @@ def ready():
         except Exception:
             index_ready = False
     info["worker"] = worker_alive
+    policy_checks = {}
+    if egress_policy is not None:
+        policy_checks = {
+            "egress_reconcile": info["egress_policy"].get("reconcile_completed", False),
+            "egress_denylist": info["egress_policy"].get("denylist", {}).get("loaded", False),
+            "egress_index_populated": _policy_index_populated(),
+        }
     info["checks"] = {
         "egress_policy": info["egress_policy"].get("restricted_indexed_pages", 0) == 0,
-        "egress_reconcile": info["egress_policy"].get("reconcile_completed", True),
+        **policy_checks,
         "worker": not worker_required or worker_alive,
         "webhook_configured": webhook_ready,
         "service_secret_configured": service_secret_ready,
@@ -440,7 +469,23 @@ def _egress_report() -> dict:
         report["reconcile_completed"] = state_store.get_flag(POLICY_RECONCILE_FLAG) is not None
     except Exception:
         report["reconcile_completed"] = False
+    guard = active_guard()
+    report["denylist"] = guard.denylist.summary() if guard is not None else {"loaded": False}
     return report
+
+
+def _policy_index_populated() -> bool:
+    """An empty policy index is ready only when BookStack has no published page the policy allows."""
+    try:
+        if state_store.active_revision_map():
+            return True
+        pages = sync_engine.live_catalog(10.0).get("pages") or {}
+    except Exception:
+        return False
+    return not any(
+        egress_policy.location_restriction(page_id, row.get("book_id", 0), row.get("chapter_id", 0)) is None
+        for page_id, row in pages.items()
+    )
 
 
 @app.get("/api/jobs/status")
@@ -606,6 +651,11 @@ def ai_search(payload: SearchQuery, x_rag_token: Optional[str] = Header(None)):
     history_dicts = [{"role": item.role, "content": item.content} for item in payload.history] if payload.history else []
     diagnostics = service_token_ok(x_rag_token, settings.service_secret)
     with collect_turn_usages() as usages:
+        if egress_policy is not None:
+            try:
+                _refresh_restricted_identifiers()
+            except Exception as exc:  # the guard refuses all egress until the denylist loads
+                logger.warning("Egress denylist could not be loaded: %s", type(exc).__name__)
         if settings.mode == "on" and adaptive_engine is not None:
             # Policy mode also sees the open page as the client named it, to keep a restricted title from leaving.
             policy_extra = {"client_page": payload.current_page} if egress_policy is not None else {}

@@ -5,7 +5,7 @@ from adaptive.config import load_settings, manifest
 from adaptive.embeddings import build_embedding
 from adaptive.indexer import Indexer
 from adaptive.egress_policy import configure_egress
-from adaptive.policy_cleanup import cleanup_unpublished, image_origin_pages
+from adaptive.policy_cleanup import cleanup_unpublished, image_origin_pages, requeue_stale_dependents
 from adaptive.store import StateStore
 from adaptive.vector_index import VectorIndex
 
@@ -110,6 +110,8 @@ def main(argv=None) -> int:
             processor = _image_processor(settings) if settings.visual_index else None
             cleaned = cleanup_unpublished(store, processor, [*removed, *image_origin_pages(processor)])
             actions += [f"image_cleanup:{page_id}" for page_id in cleaned]
+            # Pages whose image owners or link targets changed are indexed again (as the service does).
+            actions += [f"requeued:{page_id}" for page_id in requeue_stale_dependents(store)]
         print(json.dumps({"actions": actions}, ensure_ascii=False))
         return 0
     finally:
