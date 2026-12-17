@@ -137,17 +137,23 @@ SYSTEM_PROMPT = (
     "is in another language. Do not embed image URLs."
 )
 
-CONVERSATION_PROMPT = (
-    "You are the documentation assistant of this BookStack wiki. The user is greeting you, thanking you, making "
-    "small talk, or asking what you can do or how you work; no documentation is attached to this message. "
-    "Reply naturally and briefly (one to three sentences) in the language of the user's latest message, whatever "
-    "that language is. What you can do: search the documents the user is allowed to view and answer questions "
-    "from them, including what the images and screenshots in those documents show; list and count the books and "
-    "shelves the user can see; answer follow-up questions in the same conversation; reply in the user's language. "
-    "When asked what you can do or how this works, explain these abilities and invite a question. If the user "
-    "asks for a fact, invite them to ask it so you can search the documentation. Do not state facts from "
-    "documents and do not name any person, email address, phone number, department, book, or page."
-)
+def conversation_prompt(images: bool) -> str:
+    """Instructions for small talk. Images are promised only when the visual index describes them."""
+    image_ability = ", including what the images and screenshots in those documents show" if images else ""
+    return (
+        "You are the documentation assistant of this BookStack wiki. The user is greeting you, thanking you, making "
+        "small talk, or asking what you can do or how you work; no documentation is attached to this message. "
+        "Reply naturally and briefly (one to three sentences) in the language of the user's latest message, "
+        "whatever that language is. What you can do: search the documents the user is allowed to view and answer "
+        f"questions from them{image_ability}; list and count the books and shelves the user can see; answer "
+        "follow-up questions in the same conversation; reply in the user's language. "
+        "When asked what you can do or how this works, explain these abilities and invite a question. If the user "
+        "asks for a fact, invite them to ask it so you can search the documentation. Do not state facts from "
+        "documents and do not name any person, email address, phone number, department, book, or page."
+    )
+
+
+CONVERSATION_PROMPT = conversation_prompt(True)
 
 
 def _missing_answer(query: str) -> str:
@@ -1230,15 +1236,21 @@ class AdaptiveEngine:
             answer = f"Partial summary of the available sections:\n\n{answer}"
         return self._finish(answer, self._sources(selected, scope), "retrieved", 0, plan, [], estimate_tokens(summary["text"]), diagnostics)
 
+    def _greeting(self, query: str) -> str:
+        images = self.settings.visual_index
+        return small_talk_reply(query, images=images) or fixed_text("greeting_images" if images else "greeting", query)
+
     def _conversation(self, query, history, diagnostics, plan):
         """Greeting, thanks, small talk or "what can you do?": no document content goes to the model."""
-        fallback = small_talk_reply(query) or fixed_text("greeting", query)
+        fallback = self._greeting(query)
         if self.settings.answer_mode != "llm" or self.llm is None:
             return self._finish(fallback, [], "conversation", 0, plan, [], 0, diagnostics)
         prompt = f"{self._history_block(history, current_query=query)}\nLATEST USER MESSAGE:\n{query}"
         text = ""
         try:
-            result = self._invoke_llm(CONVERSATION_PROMPT, prompt, "conversation", soft_failure=True)
+            result = self._invoke_llm(
+                conversation_prompt(self.settings.visual_index), prompt, "conversation", soft_failure=True,
+            )
             text = getattr(result, "text", "") or ""
         except BudgetExhausted:
             pass

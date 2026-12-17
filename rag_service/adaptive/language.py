@@ -17,9 +17,22 @@ _TURKISH_WORDS = frozenset(
     """
     acaba bana benim bir bu bunu daha değil degil diye gibi hangi hangisi için icin ile kim kime kimi kimin kiminle
     kimle lütfen lutfen merhaba mı mü neden nedir nerede nereden nasıl nasil niye olarak siz şu ve veya var yok
-    yardım yardim teşekkürler tesekkurler
+    yardım yardim teşekkürler tesekkurler nasılsın nasilsin kaç kac sayfa sayfalar sayfada sayfayı kitap kitaplar
+    kitaplık raf raflar selam selamlar lazım lazim diyor
     """.split()
 )
+# Turkish words that are also common in other languages (French "ne", Italian "mi"): they only add weight to a
+# message that already has a clear Turkish signal.
+_WEAK_TURKISH_WORDS = frozenset("ne mi mu".split())
+# Function words of other languages the service often sees; they count against a Turkish guess.
+_OTHER_WORDS = frozenset(
+    """
+    le la les de des du je tu il elle pas est et une un non che di della per sono el los las del que por es und
+    der die das ist nicht ich wie wo was ein eine
+    """.split()
+)
+# Turkish verb endings typed without Turkish letters: "yapabilirsin", "diyor", "bilir misin".
+_TURKISH_SUFFIX = re.compile(r"[ae]bil(?:ir|ecek|iyor)|\w[iu]yor(?:um|sun|uz|lar)?$|^m[iu]s[iu]n(?:iz)?$")
 _ENGLISH_WORDS = frozenset(
     """
     a about am an and are can could do does for from have how i in is it me my of on please should the their this
@@ -27,7 +40,7 @@ _ENGLISH_WORDS = frozenset(
     """.split()
 )
 
-_CAPABILITIES = {
+_CAPABILITIES_WITH_IMAGES = {
     "en": "Hello! I can search the documentation you have access to and answer your questions about it, including "
           "what its images and screenshots show. I can also tell you which books and shelves you can see. "
           "What would you like to know?",
@@ -48,8 +61,27 @@ _CAPABILITIES = {
           "Cosa vorresti sapere?",
 }
 
+# Without the visual index the assistant knows nothing about images, so the greeting does not promise it.
+_CAPABILITIES = {
+    "en": "Hello! I can search the documentation you have access to and answer your questions about it. I can also "
+          "tell you which books and shelves you can see. What would you like to know?",
+    "tr": "Merhaba! Erişiminiz olan belgelerde arama yapıp sorularınızı yanıtlayabilirim. Görebildiğiniz kitapları "
+          "ve rafları da söyleyebilirim. Ne öğrenmek istersiniz?",
+    "de": "Hallo! Ich kann die Dokumentation durchsuchen, auf die Sie Zugriff haben, und Ihre Fragen dazu "
+          "beantworten. Außerdem kann ich Ihnen sagen, welche Bücher und Regale Sie sehen können. "
+          "Was möchten Sie wissen?",
+    "fr": "Bonjour ! Je peux rechercher dans la documentation à laquelle vous avez accès et répondre à vos "
+          "questions. Je peux aussi vous indiquer les livres et les étagères que vous pouvez consulter. "
+          "Que souhaitez-vous savoir ?",
+    "es": "¡Hola! Puedo buscar en la documentación a la que tiene acceso y responder a sus preguntas sobre ella. "
+          "También puedo indicarle qué libros y estanterías puede ver. ¿Qué le gustaría saber?",
+    "it": "Ciao! Posso cercare nella documentazione a cui hai accesso e rispondere alle tue domande. Posso anche "
+          "dirti quali libri e scaffali puoi vedere. Cosa vorresti sapere?",
+}
+
 TEXTS = {
     "greeting": _CAPABILITIES,
+    "greeting_images": _CAPABILITIES_WITH_IMAGES,
     "thanks": {
         "en": "You're welcome! Let me know if you have another question about the documentation.",
         "tr": "Rica ederim! Belgelerle ilgili başka bir sorunuz olursa yardımcı olmaktan memnuniyet duyarım.",
@@ -90,9 +122,15 @@ def detect_language(text: str) -> str:
     if _TURKISH_LETTERS.search(text or ""):
         return "tr"
     words = [word.casefold() for word in _WORD.findall(text or "")]
-    turkish = sum(1 for word in words if word in _TURKISH_WORDS or _plain(word) in _TURKISH_PLAIN)
-    english = sum(1 for word in words if word in _ENGLISH_WORDS)
-    return "tr" if turkish > english else "en"
+    turkish = sum(
+        1 for word in words
+        if word in _TURKISH_WORDS or _plain(word) in _TURKISH_PLAIN or _TURKISH_SUFFIX.search(_plain(word))
+    )
+    if not turkish:
+        return "en"
+    turkish += 0.5 * sum(1 for word in words if word in _WEAK_TURKISH_WORDS)
+    other = sum(1 for word in words if word in _ENGLISH_WORDS or word in _OTHER_WORDS)
+    return "tr" if turkish > other else "en"
 
 
 def fixed_text(key: str, user_text: str) -> str:
@@ -127,8 +165,11 @@ _SMALL_TALK_INDEX = {
 }
 
 
-def small_talk_reply(text: str):
-    """The fixed reply for a message that is only a greeting or thanks, in its language; otherwise None."""
+def small_talk_reply(text: str, images: bool = False):
+    """The fixed reply for a message that is only a greeting or thanks, in its language; otherwise None.
+
+    ``images``: the visual index is on, so the greeting may say that questions about images are answered.
+    """
     words = [_plain(word.casefold()) for word in _WORD.findall(text or "") if not word.isdigit()]
     if not words or len(words) > 5 or any(len(word) > 20 for word in words):
         return None
@@ -138,4 +179,6 @@ def small_talk_reply(text: str):
     if found is None:
         return None
     kind, language = found
+    if kind == "greeting" and images:
+        kind = "greeting_images"
     return TEXTS[kind][language]
