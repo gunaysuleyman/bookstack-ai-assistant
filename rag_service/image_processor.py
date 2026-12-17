@@ -259,25 +259,36 @@ class ImageProcessor:
         url: str,
         auth_headers: Optional[Dict[str, str]] = None,
         transport: Optional[httpx.BaseTransport] = None,
+        *,
+        max_hops: int = 3,
     ) -> Optional[Tuple[bytes, str, str]]:
-        """Download an image without sending BookStack credentials off-host."""
+        """Download an image without sending BookStack credentials off-host.
+
+        BookStack credentials go only to a chain that started at BookStack and never left it. With
+        ``max_hops=1`` (policy mode) a redirect is not followed: the verified origin is the only URL fetched.
+        """
         max_bytes = int(os.getenv("IMAGE_MAX_BYTES", "5000000"))
         timeout = float(os.getenv("IMAGE_TIMEOUT_SECONDS", "15"))
         allow_external = os.getenv("IMAGE_ALLOW_EXTERNAL", "0").strip().lower() in {"1", "true", "yes", "on"}
         current = url
+        credentialed = self.is_bookstack_url(url)
         with httpx.Client(timeout=timeout, transport=transport, follow_redirects=False) as client:
-            for _hop in range(3):
+            for _hop in range(max_hops):
                 bookstack = self.is_bookstack_url(current)
+                credentialed = credentialed and bookstack
                 trusted = self.is_trusted_image_url(current)
                 if not bookstack and not trusted and not allow_external:
                     logger.info("Skipping non-BookStack image host: %s", urlparse(current).hostname)
                     return None
                 request_url = self.get_internal_url(current) if bookstack else current
                 headers = {}
-                if bookstack and auth_headers:
+                if credentialed and auth_headers:
                     headers["Authorization"] = auth_headers.get("Authorization", "")
                 response = client.get(request_url, headers=headers)
                 if response.status_code in {301, 302, 303, 307, 308}:
+                    if max_hops <= 1:
+                        logger.info("Not following an image redirect from a verified origin: %s", urlparse(current).hostname)
+                        return None
                     location = response.headers.get("location")
                     if not location:
                         return None
@@ -403,7 +414,7 @@ class ImageProcessor:
                         decoded = self.decode_data_image(src)
                         fetched = (decoded, "", "") if decoded else None
                     else:
-                        fetched = self.fetch_image_bytes(src, auth_headers=auth_headers, transport=transport)
+                        fetched = self.fetch_image_bytes(src, auth_headers=auth_headers, transport=transport, max_hops=1)
                 else:
                     fetched = self.fetch_image_bytes(src, auth_headers=auth_headers, transport=transport)
                 if not fetched:
