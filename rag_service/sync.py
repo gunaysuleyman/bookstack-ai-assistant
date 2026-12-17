@@ -266,18 +266,19 @@ class BookStackSync:
         For a page that is being indexed (``resolve_links``) every link is resolved and its text allowlisted,
         image alt text and descriptions are sanitised, and any refusal by the egress guard propagates.
         """
-        raw_markdown = page_data.get("markdown", "")
-        if has_restricted_marker(str(html_content or "")) or (
-            isinstance(raw_markdown, str) and has_restricted_marker(raw_markdown)
-        ):
-            logger.info("Page %s is restricted by the egress policy (marker); it will not be indexed", page_id)
-            return None
+        # Location first: a page in a denied place must join the denylist even when its text also has a marker.
         located = self.policy.location_restriction(
             int(page_id), int(page_data.get("book_id") or 0), int(page_data.get("chapter_id") or 0),
         )
         if located is not None:
             self._note_restricted(page_id, page_data)
             logger.info("Page %s is restricted by the egress policy (%s); it will not be indexed", page_id, located)
+            return None
+        raw_markdown = page_data.get("markdown", "")
+        if has_restricted_marker(str(html_content or "")) or (
+            isinstance(raw_markdown, str) and has_restricted_marker(raw_markdown)
+        ):
+            logger.info("Page %s is restricted by the egress policy (marker); it will not be indexed", page_id)
             return None
         # BookStack renders {{@id}} includes into `html` with the API token's permissions. The unrendered source is
         # read only to find them; every included page must be allowed, or the whole page is held back.
