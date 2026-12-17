@@ -175,6 +175,7 @@ class AdaptiveEngine:
         approvals: Optional[RevisionApprovals] = None,
         page_loader: Optional[Callable[[int, float], Optional[PageDocument]]] = None,
         policy: Optional[EgressPolicy] = None,
+        catalog_loader: Optional[Callable[[], Optional[dict]]] = None,
     ):
         if approvals is not None and policy is not None:
             raise ValueError("Use either revision approvals or the egress policy")
@@ -190,6 +191,7 @@ class AdaptiveEngine:
             raise ValueError("Revision approvals require a fresh BookStack reader")
         self.approvals = approvals
         self.page_loader = page_loader
+        self.catalog_loader = catalog_loader
         self.searcher = HybridSearcher(
             store, vectors, acl_batch=settings.acl_batch, hierarchy_search=settings.hierarchy_search,
         )
@@ -220,36 +222,37 @@ class AdaptiveEngine:
             if binding.denied:
                 logger.warning("An outbound request was refused by the egress guard")
                 return self._finish(_missing_answer(query), [], "egress_denied", 0, route_query(query), [], 0, diagnostics)
-            if not str(result.get("answer") or "").strip():
-                raise ApprovedAnswerUnavailable
             if binding.verification_failed and not result.get("sources"):
                 # BookStack could not confirm the candidate pages; do not pretend nothing was found.
                 raise ApprovedAnswerUnavailable
+            if not str(result.get("answer") or "").strip():
+                # Nothing verified to answer from (or no answer text): say so rather than return an empty answer.
+                return self._finish(_missing_answer(query), [], "missing", 0, route_query(query), [], 0, diagnostics)
             return result
 
     # Egress policy mode -------------------------------------------------
 
-    def _bind_live_page(self, page_id: int) -> bool:
+    def _bind_live_page(self, page_id: int) -> Optional[PageDocument]:
         """Bind a page to its current, policy-allowed revision: stored snapshot and live BookStack must agree."""
         snapshot = self.store.published_snapshots([page_id]).get(page_id)
         if snapshot is None:
-            return False
+            return None
         stored = PageDocument.model_validate_json(snapshot["page_json"])
         if stored.page_id != page_id or not self.policy.allows(stored):
-            return False
+            return None
         live = self._live_page(page_id)
         if live is None or not self.policy.allows(live):
-            return False
+            return None
         if (live.book_id, live.chapter_id, live.updated_at) != (stored.book_id, stored.chapter_id, stored.updated_at):
             logger.info("Page %s changed in BookStack since indexing; excluded until reindexed", page_id)
-            return False
-        for origin in dict.fromkeys(stored.image_origin_page_ids):
-            if origin == page_id:
+            return None
+        for origin in stored.image_origins:
+            if origin.page_id == page_id:
                 continue
-            owner = self._live_page(origin)
+            owner = self._live_page(origin.page_id)
             if owner is None or not self.policy.allows(owner):
-                return False
-        return True
+                return None
+        return live
 
     def _live_page(self, page_id: int) -> Optional[PageDocument]:
         try:
@@ -306,12 +309,57 @@ class AdaptiveEngine:
             ids.extend(int(item["page_id"]) for item in payload.get("passages") or [] if item.get("page_id") is not None)
         return sorted(set(ids))
 
+    def _live_catalog(self) -> Optional[dict]:
+        """BookStack's current pages, books, chapters and shelves: one listing per entity type per request."""
+        binding = current_binding()
+        if binding is None:
+            return None
+        if "catalog" not in binding.cache:
+            try:
+                live = self.catalog_loader() if self.catalog_loader is not None else None
+            except RequestDeadlineExceeded:
+                raise
+            except Exception as exc:
+                logger.warning("Could not list the BookStack catalog: %s", type(exc).__name__)
+                live = None
+            if live is None:
+                binding.verification_failed = True
+            binding.cache["catalog"] = live
+        return binding.cache["catalog"]
+
     def _policy_catalog_ids(self, allowed: Optional[List[int]]) -> List[int]:
+        """Catalog pages that are published (no pending change), policy-allowed and unchanged in BookStack."""
+        live = self._live_catalog()
+        if live is None:
+            raise ValueError("catalog_unavailable")
         ids = self.store.list_page_ids(bookstack_only=True) if allowed is None else list(allowed)
-        return [
-            page_id for page_id, row in self.store.published_snapshots(ids, include_pending=True).items()
-            if self.policy.allows(PageDocument.model_validate_json(row["page_json"]))
-        ]
+        verified = []
+        for page_id, row in self.store.published_snapshots(ids).items():
+            stored = PageDocument.model_validate_json(row["page_json"])
+            if stored.page_id != page_id or not self.policy.allows(stored):
+                continue
+            page = live["pages"].get(page_id)
+            if page is None or (page["book_id"], page["chapter_id"], page["updated_at"], page["name"]) != (
+                stored.book_id, stored.chapter_id, stored.updated_at, stored.name,
+            ):
+                continue
+            book_name = live["books"].get(stored.book_id)
+            if book_name is None or book_name != stored.book_name or has_marker(book_name):
+                continue
+            if stored.chapter_id:
+                chapter = live["chapters"].get(stored.chapter_id)
+                if (
+                    chapter is None or chapter["book_id"] != stored.book_id
+                    or chapter["name"] != stored.chapter_name or has_marker(chapter["name"])
+                ):
+                    continue
+            if any(name not in live["shelves"] or has_marker(name) for name in stored.shelf_names):
+                continue
+            verified.append(stored)
+        binding = current_binding()
+        binding.grant(verified)
+        binding.catalog_page_ids.update(page.page_id for page in verified)
+        return sorted(page.page_id for page in verified)
 
     def _policy_current_page(self, current_page, scope: AuthorizationScope) -> Optional[dict]:
         page_id = self._current_page_id(current_page)
@@ -922,8 +970,21 @@ class AdaptiveEngine:
             page_line = re.search(r"^page_id=(\d+)$", user_prompt, re.MULTILINE)
             if page_line:
                 answer_pages = sorted({*answer_pages, int(page_line.group(1))})
+            binding = current_binding()
+            catalog_pages = binding.catalog_page_ids if binding is not None else set()
+            catalog_used = any(
+                item["tool"] in {"catalog_counts", "catalog_list_books"} and item["validation"] == "accepted"
+                for item in routing[-len(calls):]
+            )
+            if catalog_used and catalog_pages:
+                # Catalog output (book names, counts) is document content: it names the verified pages behind it.
+                answer_purpose = "catalog_answer"
+                answer_pages = sorted({*answer_pages, *catalog_pages})
+            else:
+                answer_purpose = "tool_answer"
         else:
             answer_pages = None
+            answer_purpose = "tool_answer"
         contents = [
             {"role": "user", "parts": [{"text": user_prompt}]},
             self._content_for_accepted(getattr(first, "model_content", None), calls),
@@ -976,7 +1037,7 @@ class AdaptiveEngine:
             second = self._invoke_llm(
                 answer_instruction,
                 user_prompt,
-                "tool_answer",
+                answer_purpose,
                 contents=contents,
                 tools=gemini_tools(),
                 tool_config={"functionCallingConfig": {"mode": "NONE"}},
@@ -1325,6 +1386,9 @@ class AdaptiveEngine:
         return candidates
 
     def _compose(self, query, package, history, stop_reason: str) -> str:
+        if self.policy is not None:
+            # Extractive and model answers alike use only pages bound to their live, policy-allowed revision.
+            package.selected = self._admit_candidates(package.selected)
         passages = self._extractive(package.selected)
         if self.settings.answer_mode != "llm" or self.llm is None:
             return passages
@@ -1350,7 +1414,6 @@ class AdaptiveEngine:
             logger.warning("Approved evidence response was empty or blocked")
             raise ApprovedAnswerUnavailable
         history_text = self._history_block(history, current_query=query)
-        package.selected = self._admit_candidates(package.selected)
         if self.policy is not None and not package.selected:
             return ""
         evidence = self._evidence_block(package.selected)

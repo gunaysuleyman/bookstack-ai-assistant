@@ -16,9 +16,9 @@ def has_restricted_marker(text: str) -> bool:
 
 
 def approval_digest(page: PageDocument) -> str:
-    # image_origin_page_ids belongs to policy mode; excluding it keeps existing manifests valid.
+    # image_origins belongs to policy mode; excluding it keeps existing manifests valid.
     serialized = json.dumps(
-        page.model_dump(exclude={"generation", "image_origin_page_ids"}), sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+        page.model_dump(exclude={"generation", "image_origins"}), sort_keys=True, ensure_ascii=False, separators=(",", ":"),
     )
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 

@@ -7,7 +7,7 @@ from typing import List, Optional, Sequence
 from adaptive.chunking import chunk_document
 from adaptive.config import Settings
 from adaptive.contracts import PageDocument
-from adaptive.egress_policy import EgressBinding, EgressPolicy, bind_egress
+from adaptive.egress_policy import EgressBinding, EgressConfigError, EgressDenied, EgressPolicy, active_guard, bind_egress
 from adaptive.revision_approval import RevisionApprovals
 from adaptive.store import StateStore
 from adaptive.vector_index import VectorIndex
@@ -45,6 +45,8 @@ class Indexer:
     ):
         if approvals is not None and policy is not None:
             raise ValueError("Use either revision approvals or the egress policy")
+        if policy is None and active_guard() is not None:
+            raise EgressConfigError("The egress policy is active; the indexer must evaluate it")
         self.store = store
         self.vectors = vectors
         self.settings = settings
@@ -55,6 +57,8 @@ class Indexer:
 
     def upsert(self, page: PageDocument, generation: Optional[int] = None) -> str:
         generation = page.generation if generation is None else generation
+        if self.policy is None and active_guard() is not None:
+            raise EgressDenied("The egress policy is active; this indexer does not evaluate it")
         if self.approvals is not None and not self.approvals.allows(page):
             return self.delete(page.page_id, generation)
         if self.policy is not None and not self.policy.allows(page):
@@ -133,7 +137,7 @@ class Indexer:
                 }
             )
         ingest = EgressBinding()
-        ingest.grant([page.page_id])
+        ingest.grant([page])
         with bind_egress(ingest):
             self.vectors.add(
                 [child.chunk_id for child in children],

@@ -30,11 +30,17 @@ MARKER = re.compile(
 )
 _INVISIBLE = re.compile("[­͏؜᠎​-‏‪-‮⁠-⁤﻿]")
 _PAGE_ID_FIELD = re.compile(r"page_id\\?[\"']?\s*[:=]\s*(-?\d+)")
+_BOOK_ID_FIELD = re.compile(r"book_id\\?[\"']?\s*[:=]\s*(-?\d+)")
+_CHAPTER_ID_FIELD = re.compile(r"chapter_id\\?[\"']?\s*[:=]\s*(-?\d+)")
+# A vision image payload: a base64 data URI of an image type, and nothing else.
+_IMAGE_DATA_URI = re.compile(r"data:image/(?:png|jpeg|jpg|gif|webp|bmp|tiff);base64,[A-Za-z0-9+/]+={0,2}", re.IGNORECASE)
+_BASE64 = re.compile(r"[A-Za-z0-9+/]+={0,2}")
+_IMAGE_MIME = re.compile(r"image/(?:png|jpeg|jpg|gif|webp|bmp|tiff)", re.IGNORECASE)
 _CHUNK_ID = re.compile(r"[0-9a-f]{32}_p(-?\d+)s\d+")
 _LOCAL_EMBEDDINGS = {"hash-bow", "all-MiniLM-L6-v2"}
 
 # LLM purposes that always carry document content and therefore must name their pages.
-DOCUMENT_PURPOSES = frozenset({"evidence_judge", "answer", "approved_answer"})
+DOCUMENT_PURPOSES = frozenset({"evidence_judge", "answer", "approved_answer", "catalog_answer"})
 # Purposes whose prompts hold the user's own text and instructions; any page content in them must be declared.
 CONVERSATION_PURPOSES = frozenset({"tool_select", "tool_answer", "clarify_answer", "conversation"})
 LLM_PURPOSES = DOCUMENT_PURPOSES | CONVERSATION_PURPOSES
@@ -109,18 +115,28 @@ class EgressPolicy:
             raise EgressConfigError("Egress policy must deny at least one book, chapter or page")
         return policy
 
-    def restriction(self, page: PageDocument) -> Optional[str]:
-        if page.page_id <= 0:
+    def location_restriction(self, page_id: int, book_id: int, chapter_id: int) -> Optional[str]:
+        """Restriction from where a page lives: its own id, its book and its chapter."""
+        if page_id <= 0:
             return "not_bookstack"
-        if page.page_id in self.page_ids:
+        if page_id in self.page_ids:
             return "denied_page"
-        if page.book_id <= 0:
+        if book_id <= 0:
             return "unresolved_book"
-        if page.book_id in self.book_ids:
+        if book_id in self.book_ids:
             return "denied_book"
-        if page.chapter_id in self.chapter_ids:
+        if chapter_id in self.chapter_ids:
             return "denied_chapter"
-        if any(origin in self.page_ids for origin in page.image_origin_page_ids):
+        return None
+
+    def restriction(self, page: PageDocument) -> Optional[str]:
+        reason = self.location_restriction(page.page_id, page.book_id, page.chapter_id)
+        if reason is not None:
+            return reason
+        if any(
+            self.location_restriction(origin.page_id, origin.book_id, origin.chapter_id) is not None
+            for origin in page.image_origins
+        ):
             return "denied_image_origin"
         if any(has_marker(text) for text in _page_texts(page)):
             return "marker"
@@ -138,39 +154,67 @@ class EgressPolicy:
         }
 
 
+@dataclass(frozen=True)
+class BoundPage:
+    """Where a verified page lives; the guard re-checks it against the policy on every request."""
+
+    page_id: int
+    book_id: int
+    chapter_id: int = 0
+
+
+def _bound_page(page: Any) -> BoundPage:
+    if isinstance(page, BoundPage):
+        return page
+    if isinstance(page, PageDocument):
+        return BoundPage(int(page.page_id), int(page.book_id), int(page.chapter_id))
+    raise TypeError("A binding grants verified pages (PageDocument or BoundPage), not bare ids")
+
+
 class EgressBinding:
     """Pages verified for the current request or ingest step.
 
     ``admit`` decides each page once (for a request: stored snapshot plus live BookStack metadata under the
-    policy) and caches the result, so retries and later calls reuse the same decision.
+    policy) and caches the result, so retries and later calls reuse the same decision. It returns the verified
+    page (or None); the binding keeps the page's book and chapter for the guard.
     """
 
-    def __init__(self, admit: Optional[Callable[[int], bool]] = None):
+    def __init__(self, admit: Optional[Callable[[int], Any]] = None):
         self._admit = admit
-        self.bound: Dict[int, bool] = {}
+        self.bound: Dict[int, Optional[BoundPage]] = {}
+        self.cache: Dict[str, Any] = {}
+        self.catalog_page_ids: set = set()
         self.provider_failed = False
         self.denied = False
         self.verification_failed = False
 
-    def grant(self, page_ids: Iterable[int]) -> None:
-        for page_id in page_ids:
-            self.bound[int(page_id)] = True
+    def grant(self, pages: Iterable[Any]) -> None:
+        for page in pages:
+            bound = _bound_page(page)
+            self.bound[bound.page_id] = bound
 
     def admit(self, page_ids: Iterable[int]) -> set:
         allowed = set()
         for page_id in dict.fromkeys(int(item) for item in page_ids):
             if page_id not in self.bound:
                 try:
-                    self.bound[page_id] = bool(self._admit(page_id)) if self._admit is not None else False
+                    verified = self._admit(page_id) if self._admit is not None else None
                 except Exception:
-                    self.bound[page_id] = False
+                    self.bound[page_id] = None
                     raise
-            if self.bound[page_id]:
+                self.bound[page_id] = (
+                    _bound_page(verified) if verified is not None and verified is not False
+                    and getattr(verified, "page_id", None) == page_id else None
+                )
+            if self.bound[page_id] is not None:
                 allowed.add(page_id)
         return allowed
 
+    def bound_page(self, page_id: int) -> Optional[BoundPage]:
+        return self.bound.get(int(page_id))
+
     def is_bound(self, page_id: int) -> bool:
-        return self.bound.get(int(page_id), False)
+        return self.bound_page(page_id) is not None
 
 
 _BINDING: contextvars.ContextVar[Optional[EgressBinding]] = contextvars.ContextVar("egress_binding", default=None)
@@ -189,30 +233,42 @@ def current_binding() -> Optional[EgressBinding]:
     return _BINDING.get()
 
 
-def _strings(value: Any) -> Iterator[str]:
+def _is_inline_image(value: Any) -> bool:
+    if not isinstance(value, Mapping) or set(value) - {"mime_type", "mimeType", "data"}:
+        return False
+    mime = value.get("mime_type", value.get("mimeType"))
+    data = value.get("data")
+    return (
+        isinstance(mime, str) and bool(_IMAGE_MIME.fullmatch(mime))
+        and isinstance(data, str) and bool(_BASE64.fullmatch(data))
+    )
+
+
+def _strings(value: Any, images: bool = False) -> Iterator[str]:
+    """Every text leaf of a request body. Only vision bodies may carry image bytes, which are not text."""
     if isinstance(value, str):
-        # Image bytes are not text; a base64 payload can contain any digit sequence.
-        if not value.startswith("data:"):
-            yield value
+        yield value
     elif isinstance(value, Mapping):
         for key, item in value.items():
-            if key in {"inline_data", "inlineData"}:
+            if images and key == "image_url" and isinstance(item, str) and _IMAGE_DATA_URI.fullmatch(item):
+                continue
+            if images and key in {"inline_data", "inlineData"} and _is_inline_image(item):
                 continue
             yield str(key)
-            yield from _strings(item)
+            yield from _strings(item, images)
     elif isinstance(value, (list, tuple)):
         for item in value:
-            yield from _strings(item)
+            yield from _strings(item, images)
     elif value is not None and not isinstance(value, (bool, int, float)):
         yield str(value)
 
 
-def _referenced_page_ids(value: Any, texts: Sequence[str]) -> set:
+def _referenced_ids(value: Any, texts: Sequence[str], field: str, pattern: re.Pattern) -> set:
     found = set()
 
     def walk(item: Any) -> None:
         if isinstance(item, Mapping):
-            raw = item.get("page_id")
+            raw = item.get(field)
             if isinstance(raw, int) and not isinstance(raw, bool):
                 found.add(raw)
             for child in item.values():
@@ -223,7 +279,13 @@ def _referenced_page_ids(value: Any, texts: Sequence[str]) -> set:
 
     walk(value)
     for text in texts:
-        found.update(int(match) for match in _PAGE_ID_FIELD.findall(text))
+        found.update(int(match) for match in pattern.findall(text))
+    return found
+
+
+def _referenced_page_ids(value: Any, texts: Sequence[str]) -> set:
+    found = _referenced_ids(value, texts, "page_id", _PAGE_ID_FIELD)
+    for text in texts:
         found.update(int(match) for match in _CHUNK_ID.findall(text))
     return found
 
@@ -236,7 +298,7 @@ class EgressGuard:
         if kind not in OUTBOUND_KINDS:
             raise EgressDenied(f"unknown outbound kind {kind}")
         declared = {int(page_id) for page_id in (page_ids or [])}
-        texts = list(_strings(body))
+        texts = list(_strings(body, images=kind == "vision"))
         if any(has_marker(text) for text in texts):
             raise EgressDenied(f"{kind}/{purpose}: restricted marker in outbound request")
         if kind == "embedding_query":
@@ -253,18 +315,47 @@ class EgressGuard:
             undeclared = _referenced_page_ids(body, texts) - declared
             if undeclared:
                 raise EgressDenied(f"{kind}/{purpose}: undeclared page content")
-        if declared:
-            binding = current_binding()
-            if binding is None or not all(binding.is_bound(page_id) for page_id in declared):
-                raise EgressDenied(f"{kind}/{purpose}: page not bound to a current policy-allowed revision")
+        if not declared:
+            if kind == "llm" and (
+                _referenced_ids(body, texts, "book_id", _BOOK_ID_FIELD)
+                or _referenced_ids(body, texts, "chapter_id", _CHAPTER_ID_FIELD)
+            ):
+                raise EgressDenied(f"{kind}/{purpose}: undeclared book or chapter content")
+            return
+        binding = current_binding()
+        bound = [binding.bound_page(page_id) if binding is not None else None for page_id in declared]
+        if any(page is None for page in bound):
+            raise EgressDenied(f"{kind}/{purpose}: page not bound to a current policy-allowed revision")
+        for page in bound:
+            if self.policy.location_restriction(page.page_id, page.book_id, page.chapter_id) is not None:
+                raise EgressDenied(f"{kind}/{purpose}: restricted book or chapter")
+        if kind == "llm":
+            books = {page.book_id for page in bound}
+            chapters = {page.chapter_id for page in bound} | {0}
+            if (
+                _referenced_ids(body, texts, "book_id", _BOOK_ID_FIELD) - books
+                or _referenced_ids(body, texts, "chapter_id", _CHAPTER_ID_FIELD) - chapters
+            ):
+                raise EgressDenied(f"{kind}/{purpose}: undeclared book or chapter content")
 
 
 _GUARD: Optional[EgressGuard] = None
+# "policy" or "revision_manifest" once configure_egress chose a protection mode; anything else refuses egress.
+_MODE: Optional[str] = None
+# Test-only escape hatch for unit tests of provider clients that do not exercise egress. Never set in production.
+_UNGUARDED_FOR_TESTS = False
 
 
 def install_guard(guard: Optional[EgressGuard]) -> None:
-    global _GUARD
+    global _GUARD, _MODE
     _GUARD = guard
+    _MODE = "policy" if guard is not None else None
+
+
+def allow_unguarded_egress_for_tests(enabled: bool = True) -> None:
+    """Only the test suite calls this; the service and CLI always go through configure_egress."""
+    global _UNGUARDED_FOR_TESTS
+    _UNGUARDED_FOR_TESTS = bool(enabled)
 
 
 def active_guard() -> Optional[EgressGuard]:
@@ -275,7 +366,10 @@ def authorize_outbound(kind: str, purpose: str, body: Any, page_ids: Optional[Se
     """Called by every provider client right before it sends a request."""
     guard = _GUARD
     if guard is None:
-        return
+        if _MODE == "revision_manifest" or _UNGUARDED_FOR_TESTS:
+            return
+        logger.warning("Outbound provider request refused: egress protection is not configured")
+        raise EgressDenied("egress protection is not configured; external providers are disabled")
     try:
         guard.authorize(kind, purpose, body, page_ids)
     except EgressDenied as exc:
@@ -303,6 +397,7 @@ def external_provider_configured(settings: Any, env: Mapping[str, str]) -> bool:
 
 def configure_egress(settings: Any, env: Optional[Mapping[str, str]] = None) -> EgressSetup:
     """Select exactly one protection mode and install the matching outbound guard."""
+    global _MODE
     env = os.environ if env is None else env
     policy_path = str(env.get("RAG_EGRESS_POLICY_FILE") or "").strip()
     manifest_path = str(env.get("RAG_APPROVED_REVISIONS_FILE") or "").strip()
@@ -313,6 +408,7 @@ def configure_egress(settings: Any, env: Optional[Mapping[str, str]] = None) -> 
 
         install_guard(None)
         configured, approvals = configure_approvals(settings, manifest_path)
+        _MODE = "revision_manifest"
         return EgressSetup(configured, approvals=approvals)
     if policy_path:
         if settings.mode != "on":

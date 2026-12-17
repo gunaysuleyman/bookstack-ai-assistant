@@ -94,6 +94,14 @@ class VisualPassage(BaseModel):
     description: str = Field(min_length=1, max_length=25_000)
 
 
+class ImageOrigin(BaseModel):
+    """The BookStack page an image was uploaded to, and where that page lived when the image was described."""
+
+    page_id: int
+    book_id: int = 0
+    chapter_id: int = 0
+
+
 class PageDocument(BaseModel):
     page_id: int
     name: str
@@ -109,8 +117,8 @@ class PageDocument(BaseModel):
     url: str = ""
     updated_at: str = ""
     generation: int = 0
-    # BookStack pages that uploaded the images described in this page (policy mode vision origin check).
-    image_origin_page_ids: List[int] = Field(default_factory=list)
+    # Pages that uploaded the images described in this page, with their book and chapter (policy mode).
+    image_origins: List[ImageOrigin] = Field(default_factory=list)
 
     def shelf_label(self) -> str:
         names = [name for name in self.shelf_names if name]

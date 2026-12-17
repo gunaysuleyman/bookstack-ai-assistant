@@ -4,7 +4,7 @@ import logging
 import httpx
 from typing import Dict, Any, List, Optional
 from urllib.parse import urlparse
-from adaptive.contracts import PageDocument, SyncError
+from adaptive.contracts import ImageOrigin, PageDocument, SyncError
 from adaptive.egress_policy import EgressBinding, EgressPolicy, bind_egress, current_binding
 from adaptive.revision_approval import RevisionApprovals, has_restricted_marker
 from html_cleaner import HTMLCleaner
@@ -238,7 +238,7 @@ class BookStackSync:
         if not with_images or self.image_processor is None or not html_content:
             return text_page
         binding = EgressBinding()
-        binding.grant([page_id])
+        binding.grant([text_page])
         origins_by_src: Dict[str, List[int]] = {}
         with bind_egress(binding):
             descriptions = self.image_processor.process_page_images(
@@ -247,16 +247,23 @@ class BookStackSync:
             )
         if not descriptions:
             return text_page
-        origins = sorted({
+        origin_ids = sorted({
             origin for src in descriptions for origin in origins_by_src.get(src, []) if origin != int(page_id)
         })
+        origins = []
+        for origin_id in origin_ids:
+            owner = binding.bound_page(origin_id)
+            if owner is None:
+                logger.warning("Page %s image origin %s was not verified; indexing text only", page_id, origin_id)
+                return text_page
+            origins.append(ImageOrigin(page_id=owner.page_id, book_id=owner.book_id, chapter_id=owner.chapter_id))
         visuals = self.cleaner.visual_passages(html_content, descriptions)
         page = self._policy_document(
             page_id, page_data,
             self.cleaner.clean_to_markdown(html_content, image_descriptions=descriptions),
             text_markdown=self.cleaner.clean_to_markdown(html_content) if visuals else None,
             visuals=visuals,
-            image_origin_page_ids=origins,
+            image_origins=origins,
         )
         if not self.policy.allows(page):
             logger.warning("Page %s image descriptions failed the egress policy; indexing text only", page_id)
@@ -291,7 +298,7 @@ class BookStackSync:
             binding = current_binding()
             if owner is None or owner.page_id != uploaded_to or binding is None:
                 return None
-            binding.grant([uploaded_to])
+            binding.grant([owner])
             return [int(page_id), uploaded_to]
         allow_external = os.getenv("IMAGE_ALLOW_EXTERNAL", "0").strip().lower() in {"1", "true", "yes", "on"}
         if allow_external and processor.is_trusted_image_url(src):
@@ -359,6 +366,52 @@ class BookStackSync:
             if isinstance(entry, dict) and type(entry.get("id")) is int and entry["id"] > 0:
                 ids.append(int(entry["id"]))
         return list(dict.fromkeys(ids))
+
+    def _list_entities(self, kind: str, client: httpx.Client) -> List[dict]:
+        """Every row of a BookStack list endpoint (pages, books, chapters, shelves). Failures raise SyncError."""
+        rows: List[dict] = []
+        total = None
+        while total is None or len(rows) < total:
+            res = client.get(
+                f"{self.bookstack_url}/api/{kind}", params={"count": 500, "offset": len(rows)}, headers=self._get_headers(),
+            )
+            if res.status_code >= 400:
+                raise SyncError(f"BookStack {kind} list failed with HTTP {res.status_code}")
+            data = res.json()
+            batch, total = data.get("data"), data.get("total")
+            if not isinstance(batch, list) or type(total) is not int or (not batch and len(rows) < total):
+                raise SyncError(f"BookStack {kind} list returned invalid pagination")
+            rows.extend(item for item in batch if isinstance(item, dict))
+        return rows
+
+    def live_catalog(self, timeout: float = 10.0) -> dict:
+        """Current BookStack catalog metadata for policy-mode catalog answers: one listing per entity type."""
+        self._require_credentials()
+        try:
+            with httpx.Client(timeout=timeout) as client:
+                pages = self._list_entities("pages", client)
+                books = self._list_entities("books", client)
+                chapters = self._list_entities("chapters", client)
+                shelves = self._list_entities("shelves", client)
+        except SyncError:
+            raise
+        except Exception as exc:
+            raise SyncError(f"Could not list the BookStack catalog: {exc}") from exc
+        return {
+            "pages": {
+                int(row["id"]): {
+                    "book_id": int(row.get("book_id") or 0), "chapter_id": int(row.get("chapter_id") or 0),
+                    "updated_at": str(row.get("updated_at") or ""), "name": str(row.get("name") or ""),
+                }
+                for row in pages if type(row.get("id")) is int
+            },
+            "books": {int(row["id"]): str(row.get("name") or "") for row in books if type(row.get("id")) is int},
+            "chapters": {
+                int(row["id"]): {"book_id": int(row.get("book_id") or 0), "name": str(row.get("name") or "")}
+                for row in chapters if type(row.get("id")) is int
+            },
+            "shelves": {str(row.get("name") or "") for row in shelves},
+        }
 
     def index_loaded_page(self, page: PageDocument) -> None:
         page_data = {

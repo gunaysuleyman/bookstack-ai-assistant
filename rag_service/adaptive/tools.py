@@ -366,9 +366,9 @@ class ToolRegistry:
         allowed = allowed_page_ids(scope)
         if allowed is None and scope.source_namespace == "bookstack" and name in {"catalog_counts", "catalog_list_books"}:
             allowed = self.store.list_page_ids(bookstack_only=True)
-        if self.catalog_filter is not None and name in {"catalog_counts", "catalog_list_books"}:
-            allowed = self.catalog_filter(allowed)
         try:
+            if self.catalog_filter is not None and name in {"catalog_counts", "catalog_list_books"}:
+                allowed = self.catalog_filter(allowed)
             if name == "summarize_current_page":
                 return self._summarize_current_page(scope, current_page)
             if name == "search_current_page":
