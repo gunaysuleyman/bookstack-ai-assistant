@@ -6,6 +6,7 @@ import os
 import re
 import time
 from typing import Annotated, Any, Dict, List, Optional
+from urllib.parse import urlparse
 
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Path, Request
@@ -13,9 +14,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from adaptive.auth import AuthFailure, scope_from_payload, service_token_ok, verify_signed_payload
+from adaptive.auth import AuthFailure, assert_fresh, scope_from_payload, service_token_ok, verify_signed_payload
 from adaptive.config import load_settings, manifest
 from adaptive.contracts import AuthorizationScope
+from adaptive.egress_policy import configure_egress, external_provider_configured
 from adaptive.embeddings import build_embedding
 from adaptive.engine import AdaptiveEngine, ApprovedAnswerUnavailable
 from adaptive.hybrid import VectorSearchUnavailable
@@ -24,7 +26,7 @@ from adaptive.jobs import apply_page_job
 from adaptive.request_limits import (
     RequestDeadlineExceeded, SearchAdmission, SearchQueueFull, bind_request_deadline, remaining_request_seconds,
 )
-from adaptive.revision_approval import configure_approvals, has_restricted_marker
+from adaptive.revision_approval import has_restricted_marker
 from adaptive.sources import DocumentId, SourceAdapter, SourceDocument, SourceGrant
 from adaptive.store import StateStore
 from adaptive.vector_index import VectorIndex
@@ -36,7 +38,10 @@ from sync import BookStackSync
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("RAGService")
 
-settings, approvals = configure_approvals(load_settings())
+# Exactly one protection mode: the egress policy, the legacy revision manifest, or no external provider at all.
+egress_setup = configure_egress(load_settings())
+settings, approvals, egress_policy = egress_setup.settings, egress_setup.approvals, egress_setup.policy
+guarded = approvals is not None or egress_policy is not None
 search_admission = (
     SearchAdmission(settings.max_active_searches, settings.max_queued_searches)
     if settings.mode == "on" and settings.max_active_searches else None
@@ -49,10 +54,11 @@ app = FastAPI(
 
 
 rag_engine = (
+    # Guarded modes never answer from the legacy collection; it gets a local embedding so it cannot call out.
     RAGEngine(embedding_fn=build_embedding("hash-bow"), chroma_dir=settings.chroma_dir)
-    if approvals is not None else RAGEngine()
+    if guarded else RAGEngine()
 )
-sync_engine = BookStackSync(rag_engine, approvals)
+sync_engine = BookStackSync(rag_engine, approvals, policy=egress_policy)
 state_store = StateStore(os.path.join(settings.state_dir, "rag_state.sqlite"))
 adaptive_engine: Optional[AdaptiveEngine] = None
 adaptive_indexer: Optional[Indexer] = None
@@ -65,10 +71,17 @@ def _build_adaptive() -> None:
         return
     embedding = build_embedding(settings.embedding_model_id)
     vectors = VectorIndex(settings.chroma_dir, settings.adaptive_collection, embedding)
-    adaptive_indexer = Indexer(state_store, vectors, settings, approvals)
+    adaptive_indexer = Indexer(state_store, vectors, settings, approvals, policy=egress_policy)
+    page_loader = sync_engine.load_page if egress_policy is None else _live_page_metadata
     adaptive_engine = AdaptiveEngine(
-        state_store, vectors, settings, llm=_adaptive_llm, approvals=approvals, page_loader=sync_engine.load_page,
+        state_store, vectors, settings, llm=_adaptive_llm, approvals=approvals, page_loader=page_loader,
+        policy=egress_policy,
     )
+
+
+def _live_page_metadata(page_id: int, timeout: float = 3.0):
+    # Live binding reads text and parents only; it never fetches or describes images.
+    return sync_engine.load_page(page_id, timeout, with_images=False)
 
 
 def _adaptive_llm(system_instruction: str, user_prompt: str, purpose: str, **kwargs):
@@ -97,6 +110,7 @@ def _adaptive_llm(system_instruction: str, user_prompt: str, purpose: str, **kwa
         tools=kwargs.get("tools"),
         tool_config=kwargs.get("tool_config"),
         max_output_tokens=settings.output_reserve_tokens,
+        egress_page_ids=kwargs.get("page_ids"),
     )
     rag_engine.last_usage = result.usage
     return result
@@ -131,6 +145,8 @@ def _require_service(token: Optional[str]) -> None:
 
 
 def _source_adapter(source: str, presented: Optional[str]) -> SourceAdapter:
+    if egress_policy is not None:
+        raise HTTPException(status_code=403, detail="External sources are disabled by the egress policy")
     if approvals is not None:
         raise HTTPException(status_code=403, detail="Only approved BookStack revisions are supported")
     try:
@@ -195,7 +211,13 @@ def _current_page_for_request(current_page: Optional[dict], scope: Authorization
             page_id = int(value)
         except ValueError:
             return None
-        return current_page if 1 <= page_id <= 2**63 - 1 else None
+        if not 1 <= page_id <= 2**63 - 1 or not scope.allows(page_id):
+            return None
+        state = state_store.get_page_state(page_id)
+        if state is None or state["status"] != "published":
+            return None
+        # Title and URL come from the index; client-supplied values are ignored.
+        return {"page_id": page_id, "title": state["title"] or "", "url": state["url"] or "", "is_page": True}
     document_id = current_page.get("document_id")
     if not isinstance(document_id, str) or not scope.source_namespace:
         return None
@@ -247,6 +269,9 @@ def _public_result(result: dict, payload: SearchQuery, history_dicts: List[dict]
 
 
 def _handle_job(job) -> None:
+    if egress_policy is not None:
+        _handle_policy_job(job)
+        return
     if approvals is not None:
         if adaptive_indexer is None or not settings.adaptive_indexing:
             raise RuntimeError("Revision approval jobs require adaptive indexing")
@@ -287,6 +312,67 @@ def _handle_job(job) -> None:
             _refresh_book(int(book_id))
 
 
+def _handle_policy_job(job) -> None:
+    if adaptive_indexer is None or not settings.adaptive_indexing:
+        raise RuntimeError("Egress policy jobs require adaptive indexing")
+    if job.page_id < 0:
+        raise RuntimeError("The egress policy accepts only BookStack pages")
+    if job.event in {"page_upsert", "page_delete"}:
+        apply_page_job(job, adaptive_indexer, sync_engine.load_page, trust_payload=False)
+        _after_policy_page_job(job.page_id)
+    elif job.event == "full_reconcile":
+        sync_engine.reconcile(state_store, adaptive_indexer)
+        for page_id in adaptive_indexer.enforce_policy():
+            _after_policy_page_job(page_id)
+        processor = sync_engine.image_processor
+        if processor is not None:
+            for origin in _image_origin_pages(processor):
+                _after_policy_page_job(origin)
+    elif job.event in {"book_refresh", "chapter_refresh"}:
+        _refresh_policy_container(job.payload)
+
+
+def _image_origin_pages(processor) -> List[int]:
+    with processor._get_connection() as conn:
+        rows = conn.execute("SELECT origin_page_ids FROM page_image_cache").fetchall()
+    origins = set()
+    for (raw,) in rows:
+        try:
+            origins.update(int(item) for item in json.loads(raw or "[]"))
+        except (TypeError, ValueError):
+            continue
+    return sorted(origins)
+
+
+def _after_policy_page_job(page_id: int) -> None:
+    """When a page leaves the index, its image descriptions go too and pages showing its images are redone."""
+    state = state_store.get_page_state(page_id)
+    if state is not None and state["status"] == "published":
+        return
+    processor = sync_engine.image_processor
+    if processor is None:
+        return
+    dependents = [item for item in processor.dependent_pages(page_id) if item != page_id]
+    processor.purge_page(page_id)
+    for dependent in dependents:
+        state_store.enqueue(dependent, "page_upsert", {"page_id": dependent})
+
+
+def _refresh_policy_container(payload: dict) -> None:
+    """Re-evaluate every page of a changed book or chapter under the policy."""
+    book_id = int(payload.get("book_id") or 0)
+    chapter_id = int(payload.get("chapter_id") or 0)
+    if not book_id and not chapter_id:
+        return
+    known = state_store.container_page_ids(book_id=book_id or None, chapter_id=chapter_id or None)
+    for page_id in known:
+        state_store.enqueue(page_id, "page_upsert", {"page_id": page_id})
+    live = sync_engine.list_container_page_ids(book_id=book_id or None, chapter_id=chapter_id or None)
+    for page_id in live:
+        if page_id not in known:
+            state_store.enqueue(page_id, "page_upsert", {"page_id": page_id})
+
+
 def _refresh_book(book_id: int) -> None:
     sync_engine._require_credentials()
     url = f"{sync_engine.bookstack_url}/api/books/{book_id}"
@@ -313,6 +399,7 @@ def health_check():
 def ready():
     info = manifest(settings)
     info["revision_approval_required"] = approvals is not None
+    info["egress_policy"] = _egress_report()
     if approvals is not None and adaptive_engine is not None:
         info["approved_active_pages"] = len(adaptive_engine._approved_snapshots(approvals.digests))
     worker_required = settings.adaptive_indexing and os.getenv("ENABLE_INDEX_WORKER", "1") == "1"
@@ -328,6 +415,7 @@ def ready():
             index_ready = False
     info["worker"] = worker_alive
     info["checks"] = {
+        "egress_policy": info["egress_policy"].get("restricted_indexed_pages", 0) == 0,
         "worker": not worker_required or worker_alive,
         "webhook_configured": webhook_ready,
         "service_secret_configured": service_secret_ready,
@@ -335,6 +423,20 @@ def ready():
     }
     info["ready"] = all(info["checks"].values())
     return JSONResponse(status_code=200 if info["ready"] else 503, content=info)
+
+
+def _egress_report() -> dict:
+    if egress_policy is None:
+        return {"mode": egress_setup.mode}
+    report = egress_policy.summary()
+    report["vision"] = settings.visual_index
+    try:
+        report["restricted_indexed_pages"] = (
+            len(adaptive_indexer.restricted_published_pages()) if adaptive_indexer is not None else 0
+        )
+    except Exception:
+        report["restricted_indexed_pages"] = -1
+    return report
 
 
 @app.get("/api/jobs/status")
@@ -348,6 +450,7 @@ def register_scope(body: ScopeRegistration, x_rag_token: Optional[str] = Header(
     _require_service(x_rag_token)
     try:
         scope = _bookstack_scope(scope_from_payload(body.model_dump(), settings.token_ttl_seconds))
+        assert_fresh(scope, skew_seconds=settings.clock_skew_seconds)
     except AuthFailure as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     return _save_scope(scope)
@@ -425,11 +528,18 @@ async def limit_adaptive_search(request: Request, call_next):
     return response
 
 
+def _cors_origins() -> List[str]:
+    parsed = urlparse(os.getenv("BOOKSTACK_EXTERNAL_URL", "http://localhost:6875").strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return []
+    return [f"{parsed.scheme}://{parsed.netloc}"]
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
+    allow_origins=_cors_origins(),
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
 
@@ -457,6 +567,8 @@ def ai_search(payload: SearchQuery, x_rag_token: Optional[str] = Header(None)):
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     if approvals is not None and (scope.source_namespace != "bookstack" or adaptive_engine is None):
         raise HTTPException(status_code=403, detail="Only approved BookStack revisions are supported")
+    if egress_policy is not None and (scope.source_namespace != "bookstack" or adaptive_engine is None):
+        raise HTTPException(status_code=403, detail="Only BookStack pages are supported")
     allowed = None if scope.allows_all() else list(scope.allowed_page_ids or [])
     current_page = _current_page_for_request(payload.current_page, scope)
     history_dicts = [{"role": item.role, "content": item.content} for item in payload.history] if payload.history else []
@@ -557,6 +669,10 @@ def _webhook_authorized(presented: Optional[str]) -> bool:
     return hmac.compare_digest(presented, secret)
 
 
+_PAGE_EVENTS = {"page_create", "page_update", "page_move", "page_restore", "page_delete"}
+_CONTAINER_EVENTS = {"book_update", "book_delete", "chapter_create", "chapter_update", "chapter_move", "chapter_delete"}
+
+
 @app.post("/api/webhook")
 async def handle_webhook(request: Request, x_webhook_token: Optional[str] = Header(None), token: Optional[str] = None):
     if not _webhook_authorized(x_webhook_token or token):
@@ -572,12 +688,24 @@ async def handle_webhook(request: Request, x_webhook_token: Optional[str] = Head
     if not isinstance(related, dict):
         raise HTTPException(status_code=400, detail="Invalid BookStack related item")
     page_id = related.get("id")
-    if event in {"page_create", "page_update", "page_delete", "book_update"}:
+    if event in _PAGE_EVENTS | _CONTAINER_EVENTS:
         if type(page_id) is not int or not 1 <= page_id <= 2**63 - 1:
             raise HTTPException(status_code=400, detail="Invalid BookStack item ID")
         if settings.mode == "on" and not settings.adaptive_indexing:
             raise HTTPException(status_code=409, detail="Webhook writes require adaptive indexing while adaptive answering is enabled.")
-    if event in {"page_create", "page_update"} and page_id:
+    if egress_policy is not None and event in _CONTAINER_EVENTS:
+        # Hide every indexed page of the container now; the refresh job re-reads them under the policy.
+        kind = "chapter" if event.startswith("chapter_") else "book"
+        key = f"{kind}_id"
+        known = state_store.container_page_ids(**{key: page_id})
+        for known_id in known:
+            state_store.enqueue(known_id, "page_upsert", {"page_id": known_id})
+        job_id = state_store.enqueue(page_id, f"{kind}_refresh", {key: page_id})
+        return {"status": "accepted", "job_id": job_id, "pages": len(known)}
+    if egress_policy is not None and event == "bookshelf_update":
+        job_id = state_store.enqueue(0, "full_reconcile", {})
+        return {"status": "accepted", "job_id": job_id}
+    if event in {"page_create", "page_update", "page_move", "page_restore"} and page_id:
         job_id = state_store.enqueue(int(page_id), "page_upsert", {"page_id": int(page_id)})
         return {"status": "accepted", "job_id": job_id}
     if event == "page_delete" and page_id:
@@ -585,6 +713,12 @@ async def handle_webhook(request: Request, x_webhook_token: Optional[str] = Head
         return {"status": "accepted", "job_id": job_id}
     if event == "book_update" and page_id:
         job_id = state_store.enqueue(int(page_id), "book_refresh", {"book_id": int(page_id)})
+        return {"status": "accepted", "job_id": job_id}
+    if event in {"chapter_update", "chapter_move"} and page_id and adaptive_indexer is not None:
+        known = state_store.container_page_ids(chapter_id=page_id)
+        for known_id in known:
+            state_store.enqueue(known_id, "page_upsert", {"page_id": known_id})
+        job_id = state_store.enqueue(int(page_id), "chapter_refresh", {"chapter_id": int(page_id)})
         return {"status": "accepted", "job_id": job_id}
     if event == "bookshelf_update":
         return {"status": "ignored", "reason": "Shelf membership is applied on book_update or full reconciliation"}
@@ -598,11 +732,23 @@ def startup_event():
         raise RuntimeError("RAG_SECRET_TOKEN must be a unique non-default secret")
     if settings.adaptive_indexing and not settings.webhook_secret:
         raise RuntimeError("WEBHOOK_SECRET is required when ADAPTIVE_INDEXING is enabled")
+    if approvals is None and egress_policy is None and external_provider_configured(settings, os.environ):
+        raise RuntimeError("An external AI provider requires RAG_EGRESS_POLICY_FILE or RAG_APPROVED_REVISIONS_FILE")
+    if egress_policy is not None and not settings.adaptive_indexing:
+        raise RuntimeError("The egress policy requires ADAPTIVE_INDEXING=1")
     logger.info("RAG service starting. Startup full sync is disabled.")
     _build_adaptive()
     if adaptive_indexer is not None:
         if settings.adaptive_indexing:
             adaptive_indexer.recover()
+        if egress_policy is not None:
+            for page_id in adaptive_indexer.enforce_policy():
+                _after_policy_page_job(page_id)
+            if not state_store.conn.execute("SELECT 1 FROM page_state LIMIT 1").fetchone() and not any(
+                state_store.job_counts().get(status, 0) for status in ("queued", "leased")
+            ):
+                # A fresh policy index: one full verify_all reconciliation builds it from live BookStack data.
+                state_store.enqueue(0, "full_reconcile", {})
         if search_admission is not None:
             adaptive_indexer.vectors.warm_search()
     if os.getenv("ENABLE_INDEX_WORKER", "1") == "1":

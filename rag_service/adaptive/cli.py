@@ -4,7 +4,7 @@ import json
 from adaptive.config import load_settings, manifest
 from adaptive.embeddings import build_embedding
 from adaptive.indexer import Indexer
-from adaptive.revision_approval import configure_approvals
+from adaptive.egress_policy import configure_egress
 from adaptive.store import StateStore
 from adaptive.vector_index import VectorIndex
 
@@ -60,14 +60,18 @@ def main(argv=None) -> int:
     retry = sub.add_parser("retry-dead")
     retry.add_argument("job_id", type=int)
     args = parser.parse_args(argv)
-    settings, approvals = configure_approvals(load_settings())
+    # Same protection mode as the service: the egress policy or the legacy manifest, never neither with a provider.
+    setup = configure_egress(load_settings())
+    settings, approvals, policy = setup.settings, setup.approvals, setup.policy
     store = StateStore(f"{settings.state_dir}/rag_state.sqlite")
     try:
         if args.command == "status":
             print(json.dumps(store.job_counts(), ensure_ascii=False))
             return 0
         if args.command == "manifest":
-            print(json.dumps(manifest(settings), ensure_ascii=False, indent=2))
+            info = manifest(settings)
+            info["egress_policy"] = policy.summary() if policy is not None else {"mode": setup.mode}
+            print(json.dumps(info, ensure_ascii=False, indent=2))
             return 0
         if args.command == "retry-dead":
             ok = store.retry_dead(args.job_id)
@@ -77,10 +81,16 @@ def main(argv=None) -> int:
         vectors = VectorIndex(settings.chroma_dir, settings.adaptive_collection, embedding)
         if args.command == "audit":
             report = index_audit(store, vectors, settings)
+            if policy is not None:
+                restricted = Indexer(store, vectors, settings, policy=policy).restricted_published_pages()
+                report["restricted_indexed_pages"] = len(restricted)
+                report["ok"] = report["ok"] and not restricted
             print(json.dumps(report, ensure_ascii=False))
             return 0 if report["ok"] else 1
-        indexer = Indexer(store, vectors, settings, approvals)
+        indexer = Indexer(store, vectors, settings, approvals, policy=policy)
         actions = indexer.recover()
+        if policy is not None:
+            actions += [f"policy_tombstone:{page_id}" for page_id in indexer.enforce_policy()]
         print(json.dumps({"actions": actions}, ensure_ascii=False))
         return 0
     finally:
