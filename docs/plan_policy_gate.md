@@ -91,3 +91,8 @@ R4: users can ask about images in documents they may view. C4 is REPLACED: visio
     origin verification: data: URI = containing page; BookStack-hosted image => images.uploaded_to page AND containing
     page must both be policy-allowed and revision-bound; unknown origin => blocked; external only via trusted hosts.
     Production: denied book 20 holds 10 gallery images; allowed book 1 pages 3, 4, 14 contain images.
+R5: catalog answers (deliberate plan change, replaces design item 7's "no provider call"). The user's rule is that
+    everything except PISA 2029 (book 20) may go to external models. Catalog answers may therefore send verified,
+    policy-allowed book and shelf names and counts to the model (purpose catalog_answer). Every such call is still
+    checked by the guard: catalog pages are re-verified live on each call, and the denylist of restricted names,
+    slugs and /link ids refuses any body that names a restricted entity.
