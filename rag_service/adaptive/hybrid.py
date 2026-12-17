@@ -3,6 +3,7 @@ import re
 from typing import Dict, Iterable, List, Optional, Sequence
 
 from adaptive.contracts import AuthorizationScope, RetrievalCandidate
+from adaptive.lexical import fts_match  # noqa: F401  (re-exported for callers and tests)
 from adaptive.request_limits import RequestDeadlineExceeded, remaining_request_seconds, vector_search_budget
 from adaptive.router import fold
 from adaptive.store import StateStore
@@ -15,18 +16,6 @@ logger = logging.getLogger("AdaptiveHybrid")
 
 class VectorSearchUnavailable(RuntimeError):
     pass
-
-
-def fts_match(text: str) -> str:
-    tokens = []
-    for token in _FTS_TOKEN.findall(text):
-        if len(token) < 2:
-            continue
-        if token not in tokens:
-            tokens.append(token)
-    if not tokens:
-        return ""
-    return " OR ".join(f'"{token}"' for token in tokens[:24])
 
 
 def reciprocal_rank_fusion(rankings: Sequence[Sequence[str]], k: int = 60) -> Dict[str, float]:
