@@ -145,6 +145,13 @@ _FALLBACK_WORDS = {
         si non posso trovo trovare questo questa sul sulla
     """.split()),
 }
+# Words that alone mark a short phrase ("Hilfe bitte", "Danke"): never English words, rare in other languages here.
+_FALLBACK_STRONG = {
+    "de": frozenset("bitte danke hilfe ich nicht und warum welche können gibt".split()),
+    "fr": frozenset("merci aide pourquoi comment bonjour je".split()),
+    "es": frozenset("gracias ayuda favor dónde cómo necesito".split()),
+    "it": frozenset("grazie aiuto perché dove sono".split()),
+}
 _FALLBACK_LETTERS = {"de": re.compile(r"[äöüßÄÖÜ]"), "es": re.compile(r"[ñ¿¡Ñ]"), "fr": re.compile(r"[çœÇ]|\boù\b")}
 
 
@@ -179,7 +186,9 @@ def fallback_language(text: str) -> str:
     words = [word.casefold() for word in _WORD.findall(text or "")]
     english = sum(1 for word in words if word in _ENGLISH_WORDS)
     scores = {
-        language: sum(1 for word in words if word in vocabulary)
+        # A strong word counts twice, so it alone is enough; an ordinary function word needs a second signal.
+        language: sum(2 if word in _FALLBACK_STRONG[language] else 1 for word in words if word in vocabulary
+                      or word in _FALLBACK_STRONG[language])
         + (2 if _FALLBACK_LETTERS.get(language) and _FALLBACK_LETTERS[language].search(text or "") else 0)
         for language, vocabulary in _FALLBACK_WORDS.items()
     }
