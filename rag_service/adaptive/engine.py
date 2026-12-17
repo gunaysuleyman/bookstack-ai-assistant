@@ -522,6 +522,7 @@ class AdaptiveEngine:
         if small_talk is not None:
             # A message that is only a greeting or thanks: reply in its language without a model call.
             return self._finish(small_talk, [], "conversation", 0, route_query(query), [], 0, diagnostics)
+        open_page_unavailable = False
         if self.policy is not None:
             history = self._user_history(history)
             current_page = self._policy_current_page(current_page, scope)
@@ -534,6 +535,12 @@ class AdaptiveEngine:
                     item for item in history
                     if not any(name in _comparable(item.get("content") or "") for name in restricted)
                 ]
+            # The client names an open page that cannot be used here (restricted, outside the user's scope, not
+            # indexed or not verifiable): a request about that page is never answered from other pages.
+            open_page_unavailable = current_page is None and self._current_page_id(client_page) is not None
+            if open_page_unavailable and route_query(query, current_page=client_page).intent == "page_summary":
+                clarification = self._ask_clarification(query, self._history_block(history, current_query=query))
+                return self._finish(clarification, [], "clarify", 0, route_query(query), [], 0, diagnostics)
         if self.approvals is not None:
             ids = [page_id for page_id in self.approvals.digests if scope.allows(page_id)]
             approved = self._approved_snapshots(ids)
@@ -560,7 +567,10 @@ class AdaptiveEngine:
         if plan.intent == "page_summary" and not self._tools_active() and self.approvals is None:
             return self._answer_page_summary(query, scope, current_page, diagnostics, budget, plan)
         if self._tools_active():
-            return self._answer_with_tools(query, scope, current_page, history or [], diagnostics, budget, plan)
+            return self._answer_with_tools(
+                query, scope, current_page, history or [], diagnostics, budget, plan,
+                open_page_unavailable=open_page_unavailable,
+            )
         approved_page_request = self.approvals is not None and plan.intent == "page_summary"
         if approved_page_request and _SUMMARY_REQUEST.search(query):
             selected = self._approved_current_page_candidates(current_id, approved)
@@ -661,12 +671,21 @@ class AdaptiveEngine:
     def _tools_active(self) -> bool:
         return bool(self.settings.tools_enabled and self.settings.answer_mode == "llm" and self.llm is not None)
 
-    def _answer_with_tools(self, query, scope, current_page, history, diagnostics: bool, budget: CallBudget, plan: QueryPlan) -> dict:
+    def _answer_with_tools(
+        self, query, scope, current_page, history, diagnostics: bool, budget: CallBudget, plan: QueryPlan,
+        open_page_unavailable: bool = False,
+    ) -> dict:
         history_text = self._history_block(history, current_query=query)
         has_current_page = self._current_page_id(current_page) is not None
         current_block = self._open_page_notice(current_page)
         instructions = SYSTEM_PROMPT
-        if not has_current_page:
+        if open_page_unavailable:
+            instructions += (
+                " The user has a page open that is not available to you. If the request is about that open page, "
+                "use intent clarify and never search the library for it. Use the library document route for "
+                "other documentation questions."
+            )
+        elif not has_current_page:
             instructions += " No page is open. Use the library document route for documentation questions."
         if self.settings.multi_query:
             language = self.settings.document_language
@@ -756,7 +775,12 @@ class AdaptiveEngine:
                     and decision["scope"] == "current_page"
                     and not has_current_page
                 )
-                if library_fallback:
+                if library_fallback and open_page_unavailable:
+                    # A request about an open page that cannot be used is not answered from other pages.
+                    decision = resolve_route("route", {"intent": "clarify"}, query)
+                    decision["reason"] = "open_page_unavailable"
+                    library_fallback = False
+                elif library_fallback:
                     decision = resolve_route("route", {"intent": "document"}, query)
                     decision["reason"] = "no_current_page_library_fallback"
                 payload = self._execute_decision(decision, scope, current_page, query)
