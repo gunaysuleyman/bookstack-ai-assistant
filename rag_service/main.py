@@ -17,7 +17,7 @@ from adaptive.auth import AuthFailure, scope_from_payload, service_token_ok, ver
 from adaptive.config import load_settings, manifest
 from adaptive.contracts import AuthorizationScope
 from adaptive.embeddings import build_embedding
-from adaptive.engine import AdaptiveEngine
+from adaptive.engine import AdaptiveEngine, ApprovedAnswerUnavailable
 from adaptive.hybrid import VectorSearchUnavailable
 from adaptive.indexer import Indexer
 from adaptive.jobs import apply_page_job
@@ -442,6 +442,11 @@ async def search_deadline_handler(_request: Request, _exc: RequestDeadlineExceed
 @app.exception_handler(VectorSearchUnavailable)
 async def vector_search_unavailable_handler(_request: Request, _exc: VectorSearchUnavailable):
     return JSONResponse({"detail": "AI search is temporarily unavailable. Please retry."}, status_code=503)
+
+
+@app.exception_handler(ApprovedAnswerUnavailable)
+async def approved_answer_unavailable_handler(_request: Request, _exc: ApprovedAnswerUnavailable):
+    return JSONResponse({"detail": "AI answer is temporarily unavailable. Please retry."}, status_code=503)
 
 
 @app.post("/api/ai-search")

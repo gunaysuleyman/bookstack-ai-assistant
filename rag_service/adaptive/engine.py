@@ -9,7 +9,7 @@ from adaptive.contracts import AuthorizationScope, EvidenceAssessment, PageDocum
 from adaptive.hybrid import HybridSearcher, dedupe_candidates, rank_candidates
 from adaptive.packer import pack_context
 from adaptive.provider import BudgetExhausted, CallBudget, FunctionCall, bind_budget, function_response_content, remaining_model_calls
-from adaptive.request_limits import bind_vector_search_budget, remaining_request_seconds
+from adaptive.request_limits import RequestDeadlineExceeded, bind_vector_search_budget, remaining_request_seconds
 from adaptive.revision_approval import RevisionApprovals, has_restricted_marker
 from adaptive.router import fold, route_query
 from adaptive.store import StateStore
@@ -157,6 +157,10 @@ def _search_unavailable(query: str) -> str:
     )
 
 
+class ApprovedAnswerUnavailable(Exception):
+    """The guarded answer could not be completed."""
+
+
 class AdaptiveEngine:
     def __init__(
         self,
@@ -223,13 +227,21 @@ class AdaptiveEngine:
             return self._answer_page_summary(query, scope, current_page, diagnostics, budget, plan)
         if self._tools_active():
             return self._answer_with_tools(query, scope, current_page, history or [], diagnostics, budget, plan)
-        try:
-            selected, extra_rounds, stop_reason = self._retrieve(plan, scope, current_page, budget)
-        except BudgetExhausted:
-            selected, extra_rounds, stop_reason = [], 0, "budget"
-        selected = self._keep_grounded(query, selected, self._current_page_id(current_page))
+        if self.approvals is not None and plan.intent == "page_summary":
+            selected = self._approved_current_page_candidates(current_id, approved)
+            extra_rounds, stop_reason = 0, "retrieved"
+        else:
+            try:
+                selected, extra_rounds, stop_reason = self._retrieve(plan, scope, current_page, budget)
+            except BudgetExhausted:
+                selected, extra_rounds, stop_reason = [], 0, "budget"
+            selected = self._keep_grounded(query, selected, self._current_page_id(current_page))
         if self.approvals is not None:
             selected = self._fresh_approved_candidates(selected, budget)
+            if not selected:
+                if stop_reason == "budget":
+                    raise ApprovedAnswerUnavailable
+                return self._finish(_missing_answer(query), [], "missing", extra_rounds, plan, [], 0, diagnostics)
         if not selected and stop_reason != "budget":
             stop_reason = "missing"
         package = pack_context(
@@ -243,26 +255,49 @@ class AdaptiveEngine:
             ],
             selected,
             self.settings.context_token_budget,
-            self._parent_if_allowed(scope),
+            self._parent_if_allowed(scope) if self.approvals is None else None,
             self.settings.parent_expand_tokens,
         )
+        if self.approvals is not None:
+            snapshots = self._approved_snapshots(item.page_id for item in package.selected)
+            package.selected = [
+                item for item in package.selected
+                if item.page_id in snapshots and item.revision_id == snapshots[item.page_id][0]
+                and item.text.strip() and item.text.strip() in snapshots[item.page_id][1]
+            ]
+            if not package.selected:
+                return self._finish(_missing_answer(query), [], "missing", extra_rounds, plan, [], 0, diagnostics)
         answer = self._compose(query, package, history or [], stop_reason)
         sources = self._sources(package.selected, scope)
         return self._finish(answer, sources, stop_reason, extra_rounds, plan, [], package.estimated_tokens, diagnostics)
 
+    def _approved_current_page_candidates(self, page_id, approved):
+        revision, markdown = approved[page_id]
+        state = self.store.get_page_state(page_id)
+        if state is None:
+            return []
+        return [RetrievalCandidate(
+            page_id=page_id, revision_id=revision, chunk_id=f"page:{page_id}", parent_id="",
+            heading="", text=markdown.replace("\r\n", "\n"), title=state["title"], url=state["url"],
+        )]
+
     def _fresh_approved_candidates(self, selected, budget):
         verified = set()
+        source_failed = False
         for page_id in dict.fromkeys(item.page_id for item in selected):
             try:
                 budget.check_time()
                 page = self.page_loader(page_id, remaining_request_seconds(3.0))
             except SyncError:
                 logger.warning("Could not verify approved BookStack page %s", page_id)
+                source_failed = True
                 continue
-            except BudgetExhausted:
-                return []
+            except BudgetExhausted as exc:
+                raise RequestDeadlineExceeded("Search deadline exceeded") from exc
             if page is not None and page.page_id == page_id and self.approvals.allows(page):
                 verified.add(page_id)
+        if source_failed and not verified:
+            raise ApprovedAnswerUnavailable
         return [item for item in selected if item.page_id in verified]
 
     def _approved_snapshots(self, page_ids):
@@ -270,7 +305,7 @@ class AdaptiveEngine:
         for page_id, state in self.store.published_snapshots(page_ids).items():
             page = PageDocument.model_validate_json(state["page_json"])
             if page.page_id == page_id and self.approvals.allows(page):
-                snapshots[page_id] = (state["active_revision"], page.markdown)
+                snapshots[page_id] = (state["active_revision"], page.markdown.replace("\r\n", "\n"))
         return snapshots
 
     def _restrict_to_title(self, title: tuple[str, ...], scope: AuthorizationScope) -> AuthorizationScope:
@@ -1123,28 +1158,26 @@ class AdaptiveEngine:
         if self.settings.answer_mode != "llm" or self.llm is None:
             return passages
         if self.approvals is not None:
-            snapshots = self._approved_snapshots(item.page_id for item in package.selected)
-            excerpts = []
-            for item in package.selected:
-                revision, approved_text = snapshots.get(item.page_id, (None, ""))
-                text = item.text.strip()
-                if revision == item.revision_id and text and text in approved_text:
-                    excerpts.append(text)
-            if not excerpts:
-                return passages
-            prompt = "\n\n".join(excerpts)
+            prompt = "\n\n".join(item.text.strip() for item in package.selected)
             if has_restricted_marker(prompt):
-                return passages
+                raise ApprovedAnswerUnavailable
             try:
                 result = self._invoke_llm(
                     "Summarize only the supplied excerpts. Preserve their language and exact facts.",
                     prompt, "approved_answer",
                 )
-            except Exception:
-                logger.warning("Approved evidence response failed")
-                return ""
+            except RequestDeadlineExceeded:
+                raise
+            except Exception as exc:
+                logger.warning("Approved evidence response failed: %s", type(exc).__name__)
+                raise ApprovedAnswerUnavailable from exc
             answer = getattr(result, "text", "") or ""
-            return "" if has_restricted_marker(answer) else self._strip_unknown_pages(answer, package.selected)
+            if not has_restricted_marker(answer):
+                answer = self._strip_unknown_pages(answer, package.selected)
+                if answer:
+                    return answer
+            logger.warning("Approved evidence response was empty or blocked")
+            raise ApprovedAnswerUnavailable
         history_text = self._history_block(history, current_query=query)
         evidence = self._evidence_block(package.selected)
         prompt = f"{history_text}\nEVIDENCE:\n{evidence}\n\nQUESTION:\n{query}"
