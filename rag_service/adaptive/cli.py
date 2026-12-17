@@ -5,6 +5,7 @@ from adaptive.config import load_settings, manifest
 from adaptive.embeddings import build_embedding
 from adaptive.indexer import Indexer
 from adaptive.egress_policy import configure_egress
+from adaptive.policy_cleanup import cleanup_unpublished, image_origin_pages
 from adaptive.store import StateStore
 from adaptive.vector_index import VectorIndex
 
@@ -50,6 +51,21 @@ def index_audit(store: StateStore, vectors: VectorIndex, settings) -> dict:
     return report
 
 
+def _open_store(settings) -> StateStore:
+    return StateStore(f"{settings.state_dir}/rag_state.sqlite")
+
+
+def _build_vectors(settings) -> VectorIndex:
+    return VectorIndex(settings.chroma_dir, settings.adaptive_collection, build_embedding(settings.embedding_model_id))
+
+
+def _image_processor(settings):
+    """The service's image description cache (policy mode keeps it next to the policy index)."""
+    from image_processor import ImageProcessor
+
+    return ImageProcessor(db_dir=settings.chroma_dir)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="BookStack RAG index operations")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -63,7 +79,7 @@ def main(argv=None) -> int:
     # Same protection mode as the service: the egress policy or the legacy manifest, never neither with a provider.
     setup = configure_egress(load_settings())
     settings, approvals, policy = setup.settings, setup.approvals, setup.policy
-    store = StateStore(f"{settings.state_dir}/rag_state.sqlite")
+    store = _open_store(settings)
     try:
         if args.command == "status":
             print(json.dumps(store.job_counts(), ensure_ascii=False))
@@ -77,8 +93,7 @@ def main(argv=None) -> int:
             ok = store.retry_dead(args.job_id)
             print(json.dumps({"retried": ok, "job_id": args.job_id}))
             return 0 if ok else 1
-        embedding = build_embedding(settings.embedding_model_id)
-        vectors = VectorIndex(settings.chroma_dir, settings.adaptive_collection, embedding)
+        vectors = _build_vectors(settings)
         if args.command == "audit":
             report = index_audit(store, vectors, settings)
             if policy is not None:
@@ -90,7 +105,11 @@ def main(argv=None) -> int:
         indexer = Indexer(store, vectors, settings, approvals, policy=policy)
         actions = indexer.recover()
         if policy is not None:
-            actions += [f"policy_tombstone:{page_id}" for page_id in indexer.enforce_policy()]
+            removed = indexer.enforce_policy()
+            actions += [f"policy_tombstone:{page_id}" for page_id in removed]
+            processor = _image_processor(settings) if settings.visual_index else None
+            cleaned = cleanup_unpublished(store, processor, [*removed, *image_origin_pages(processor)])
+            actions += [f"image_cleanup:{page_id}" for page_id in cleaned]
         print(json.dumps({"actions": actions}, ensure_ascii=False))
         return 0
     finally:

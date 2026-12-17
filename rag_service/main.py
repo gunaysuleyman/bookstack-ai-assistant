@@ -23,6 +23,7 @@ from adaptive.engine import AdaptiveEngine, ApprovedAnswerUnavailable
 from adaptive.hybrid import VectorSearchUnavailable
 from adaptive.indexer import Indexer
 from adaptive.jobs import apply_page_job
+from adaptive.policy_cleanup import cleanup_unpublished, image_origin_pages
 from adaptive.request_limits import (
     RequestDeadlineExceeded, SearchAdmission, SearchQueueFull, bind_request_deadline, remaining_request_seconds,
 )
@@ -58,7 +59,13 @@ rag_engine = (
     RAGEngine(embedding_fn=build_embedding("hash-bow"), chroma_dir=settings.chroma_dir)
     if guarded else RAGEngine()
 )
-sync_engine = BookStackSync(rag_engine, approvals, policy=egress_policy)
+def _build_sync(engine, active_settings, active_approvals, policy) -> BookStackSync:
+    # Policy mode describes images only when the visual index is on; the manifest mode never sends images.
+    text_only = policy is not None and not active_settings.visual_index
+    return BookStackSync(engine, active_approvals, text_only=text_only, policy=policy)
+
+
+sync_engine = _build_sync(rag_engine, settings, approvals, egress_policy)
 state_store = StateStore(os.path.join(settings.state_dir, "rag_state.sqlite"))
 adaptive_engine: Optional[AdaptiveEngine] = None
 adaptive_indexer: Optional[Indexer] = None
@@ -75,8 +82,12 @@ def _build_adaptive() -> None:
     page_loader = sync_engine.load_page if egress_policy is None else _live_page_metadata
     adaptive_engine = AdaptiveEngine(
         state_store, vectors, settings, llm=_adaptive_llm, approvals=approvals, page_loader=page_loader,
-        policy=egress_policy,
+        policy=egress_policy, catalog_loader=_live_catalog if egress_policy is not None else None,
     )
+
+
+def _live_catalog():
+    return sync_engine.live_catalog(remaining_request_seconds(10.0))
 
 
 def _live_page_metadata(page_id: int, timeout: float = 3.0):
@@ -89,7 +100,7 @@ def _adaptive_llm(system_instruction: str, user_prompt: str, purpose: str, **kwa
         purpose != "approved_answer" or kwargs.get("contents") or has_restricted_marker(user_prompt)
     ):
         raise RuntimeError("Model request is outside the revision approval path")
-    if settings.answer_mode == "extractive" and purpose in {"answer", "tool_select", "tool_answer"}:
+    if settings.answer_mode == "extractive" and purpose in {"answer", "tool_select", "tool_answer", "catalog_answer"}:
         raise RuntimeError("extractive mode")
     if rag_engine.provider not in {"gemini", "openai"}:
         raise ValueError(f"Unsupported AI_PROVIDER: {rag_engine.provider}")
@@ -322,40 +333,20 @@ def _handle_policy_job(job) -> None:
         _after_policy_page_job(job.page_id)
     elif job.event == "full_reconcile":
         sync_engine.reconcile(state_store, adaptive_indexer)
-        for page_id in adaptive_indexer.enforce_policy():
-            _after_policy_page_job(page_id)
-        processor = sync_engine.image_processor
-        if processor is not None:
-            for origin in _image_origin_pages(processor):
-                _after_policy_page_job(origin)
+        _enforce_policy_with_cleanup()
     elif job.event in {"book_refresh", "chapter_refresh"}:
         _refresh_policy_container(job.payload)
 
 
-def _image_origin_pages(processor) -> List[int]:
-    with processor._get_connection() as conn:
-        rows = conn.execute("SELECT origin_page_ids FROM page_image_cache").fetchall()
-    origins = set()
-    for (raw,) in rows:
-        try:
-            origins.update(int(item) for item in json.loads(raw or "[]"))
-        except (TypeError, ValueError):
-            continue
-    return sorted(origins)
+def _enforce_policy_with_cleanup() -> None:
+    removed = adaptive_indexer.enforce_policy()
+    processor = sync_engine.image_processor
+    cleanup_unpublished(state_store, processor, [*removed, *image_origin_pages(processor)])
 
 
 def _after_policy_page_job(page_id: int) -> None:
     """When a page leaves the index, its image descriptions go too and pages showing its images are redone."""
-    state = state_store.get_page_state(page_id)
-    if state is not None and state["status"] == "published":
-        return
-    processor = sync_engine.image_processor
-    if processor is None:
-        return
-    dependents = [item for item in processor.dependent_pages(page_id) if item != page_id]
-    processor.purge_page(page_id)
-    for dependent in dependents:
-        state_store.enqueue(dependent, "page_upsert", {"page_id": dependent})
+    cleanup_unpublished(state_store, sync_engine.image_processor, [page_id])
 
 
 def _refresh_policy_container(payload: dict) -> None:
@@ -429,7 +420,7 @@ def _egress_report() -> dict:
     if egress_policy is None:
         return {"mode": egress_setup.mode}
     report = egress_policy.summary()
-    report["vision"] = settings.visual_index
+    report["vision"] = sync_engine.image_processor is not None
     try:
         report["restricted_indexed_pages"] = (
             len(adaptive_indexer.restricted_published_pages()) if adaptive_indexer is not None else 0
@@ -736,8 +727,7 @@ def startup_event():
         if settings.adaptive_indexing:
             adaptive_indexer.recover()
         if egress_policy is not None:
-            for page_id in adaptive_indexer.enforce_policy():
-                _after_policy_page_job(page_id)
+            _enforce_policy_with_cleanup()
             if not state_store.conn.execute("SELECT 1 FROM page_state LIMIT 1").fetchone() and not any(
                 state_store.job_counts().get(status, 0) for status in ("queued", "leased")
             ):
