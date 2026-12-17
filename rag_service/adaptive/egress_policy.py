@@ -21,7 +21,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence
 
 from adaptive.contracts import PageDocument
-from adaptive.internal_links import internal_link_refs
+from adaptive.denylist import RestrictedIdentifiers, normalize_outbound
+from adaptive.internal_links import bookstack_hosts, internal_link_refs
 
 logger = logging.getLogger("EgressPolicy")
 
@@ -45,11 +46,20 @@ DOCUMENT_PURPOSES = frozenset({"evidence_judge", "answer", "approved_answer", "c
 # Purposes whose prompts hold the user's own text and instructions; any page content in them must be declared.
 CONVERSATION_PURPOSES = frozenset({"tool_select", "tool_answer", "clarify_answer", "conversation"})
 LLM_PURPOSES = DOCUMENT_PURPOSES | CONVERSATION_PURPOSES
+# A query embedding of text a model wrote from evidence (e.g. the judge's follow-up query): it declares those pages.
+DERIVED_QUERY_PURPOSE = "derived_query"
 OUTBOUND_KINDS = frozenset({"llm", "embedding_document", "embedding_query", "vision"})
 
 
 class EgressDenied(RuntimeError):
-    """An outbound provider request was refused before it was sent."""
+    """An outbound provider request was refused before it was sent.
+
+    ``category`` is a short reason safe for logs; messages never carry restricted names.
+    """
+
+    def __init__(self, message: str = "", category: str = "refused"):
+        super().__init__(message)
+        self.category = category
 
 
 class EgressConfigError(RuntimeError):
@@ -122,16 +132,6 @@ class EgressPolicy:
             return "not_bookstack"
         if page_id in self.page_ids:
             return "denied_page"
-        if book_id <= 0:
-            return "unresolved_book"
-        if book_id in self.book_ids:
-            return "denied_book"
-        if chapter_id in self.chapter_ids:
-            return "denied_chapter"
-        return None
-
-    def container_restriction(self, book_id: int, chapter_id: int = 0) -> Optional[str]:
-        """Restriction of a book or chapter itself (links to containers)."""
         if book_id <= 0:
             return "unresolved_book"
         if book_id in self.book_ids:
@@ -248,8 +248,18 @@ class EgressBinding:
                 allowed.add(page_id)
         return allowed
 
+    @property
+    def can_recheck(self) -> bool:
+        return self._recheck is not None
+
     def reverify(self, page_ids: Iterable[int], *, catalog: bool = False) -> bool:
-        """Re-run the live check for pages already bound (retry or fallback attempt). False denies the attempt."""
+        """Re-run the live check, uncached, for every bound page among ``page_ids``. False denies the call.
+
+        Called before every outbound document-bearing call: live reads are shared only within this one check.
+        Pages that were never bound are left to the caller's binding check.
+        """
+        self.cache.pop("live", None)
+        self.cache.pop("catalog", None)
         catalog_ids = []
         for page_id in dict.fromkeys(int(item) for item in page_ids):
             if self.bound.get(page_id) is not None:
@@ -268,8 +278,6 @@ class EgressBinding:
                     return False
             elif catalog and page_id in self.catalog:
                 catalog_ids.append(page_id)
-            else:
-                return False
         if catalog_ids:
             if self._recheck_catalog is None:
                 return False
@@ -365,37 +373,55 @@ def _referenced_page_ids(value: Any, texts: Sequence[str]) -> set:
 
 
 class EgressGuard:
-    def __init__(self, policy: EgressPolicy):
+    """Checks every outbound body. ``require_denylist`` (the service) refuses everything until the restricted
+    identifiers were loaded from BookStack; unit tests may run without them."""
+
+    def __init__(self, policy: EgressPolicy, *, require_denylist: bool = False):
         self.policy = policy
+        self.require_denylist = require_denylist
+        self.denylist = RestrictedIdentifiers()
+        self.denylist._add((), (), policy.page_ids)
 
     def authorize(
         self, kind: str, purpose: str, body: Any, page_ids: Optional[Sequence[int]], *, attempt: int = 0,
     ) -> None:
         if kind not in OUTBOUND_KINDS:
-            raise EgressDenied(f"unknown outbound kind {kind}")
+            raise EgressDenied(f"unknown outbound kind {kind}", "kind")
         declared = {int(page_id) for page_id in (page_ids or [])}
         texts = list(_strings(body, images=kind == "vision"))
-        if any(has_marker(text) for text in texts):
-            raise EgressDenied(f"{kind}/{purpose}: restricted marker in outbound request")
-        links = [target for text in texts for target in internal_link_refs(text)]
+        normalized = [normalize_outbound(text) for text in texts]
+        if any(has_marker(text) for text in texts) or any(MARKER.search(text) for text in normalized):
+            raise EgressDenied(f"{kind}/{purpose}: restricted marker in outbound request", "marker")
+        if self.require_denylist and not self.denylist.loaded:
+            raise EgressDenied(f"{kind}/{purpose}: restricted identifiers are not loaded", "denylist_unavailable")
+        for text in normalized:
+            category = self.denylist.find(text)
+            if category is not None:
+                raise EgressDenied(f"{kind}/{purpose}: {category} in outbound request", category)
+        hosts = bookstack_hosts()
+        links = [target for text in normalized for target in internal_link_refs(text, hosts)]
         if any(target.kind != "page_id" or target.key[0] not in declared for target in links):
             # Stored text never keeps internal links; one here is unresolved or points at an undeclared page.
-            raise EgressDenied(f"{kind}/{purpose}: internal link to an undeclared or unresolved BookStack entity")
+            raise EgressDenied(
+                f"{kind}/{purpose}: internal link to an undeclared or unresolved BookStack entity", "internal_link",
+            )
         if kind == "embedding_query":
-            if declared:
-                raise EgressDenied("query embeddings must not carry page ids")
-            return
+            if not declared:
+                return
+            if purpose != DERIVED_QUERY_PURPOSE:
+                raise EgressDenied("query embeddings must not carry page ids", "query_page_ids")
         if kind == "llm" and purpose not in LLM_PURPOSES:
-            raise EgressDenied(f"llm purpose {purpose!r} is not allowed in policy mode")
+            raise EgressDenied(f"llm purpose {purpose!r} is not allowed in policy mode", "purpose")
         if not declared and (kind != "llm" or purpose in DOCUMENT_PURPOSES):
-            raise EgressDenied(f"{kind}/{purpose}: document content without page ids")
+            raise EgressDenied(f"{kind}/{purpose}: document content without page ids", "undeclared")
         if any(page_id <= 0 or page_id in self.policy.page_ids for page_id in declared):
-            raise EgressDenied(f"{kind}/{purpose}: restricted page id")
+            raise EgressDenied(f"{kind}/{purpose}: restricted page id", "restricted_page")
         binding = current_binding()
-        if attempt > 0 and declared and (
-            binding is None or not binding.reverify(declared, catalog=kind == "llm" and purpose == "catalog_answer")
-        ):
-            raise EgressDenied(f"{kind}/{purpose}: re-verification before retry failed")
+        if declared and (binding is not None and binding.can_recheck or attempt > 0):
+            # Every document-bearing call re-verifies its pages live: nothing is reused from an earlier call.
+            catalog = kind == "llm" and purpose == "catalog_answer"
+            if binding is None or not binding.can_recheck or not binding.reverify(declared, catalog=catalog):
+                raise EgressDenied(f"{kind}/{purpose}: live re-verification failed", "reverify")
         if kind == "llm":
             referenced = _referenced_page_ids(body, texts)
             if referenced - declared:
@@ -459,14 +485,30 @@ def active_guard() -> Optional[EgressGuard]:
     return _GUARD
 
 
+_DERIVED_FROM: contextvars.ContextVar[Optional[tuple]] = contextvars.ContextVar("egress_derived_from", default=None)
+
+
+@contextmanager
+def derived_from(page_ids: Iterable[int]):
+    """Query embeddings made inside this block embed model output written from these evidence pages."""
+    token = _DERIVED_FROM.set(tuple(sorted({int(page_id) for page_id in page_ids})))
+    try:
+        yield
+    finally:
+        _DERIVED_FROM.reset(token)
+
+
 def authorize_outbound(
     kind: str, purpose: str, body: Any, page_ids: Optional[Sequence[int]] = None, *, attempt: int = 0,
 ) -> None:
     """Called by every provider client right before it sends a request.
 
-    ``attempt`` counts earlier attempts of the same call (HTTP retry, larger-cap retry, fallback model); from the
-    second attempt on, every declared page is re-verified live before the request may go out.
+    ``attempt`` counts earlier attempts of the same call (HTTP retry, larger-cap retry, fallback model). With a
+    live binding every call re-verifies its declared pages; without one, only a first attempt may go out.
     """
+    derived = _DERIVED_FROM.get()
+    if kind == "embedding_query" and not page_ids and derived:
+        purpose, page_ids = DERIVED_QUERY_PURPOSE, list(derived)
     guard = _GUARD
     if guard is None:
         if _MODE == "revision_manifest" or _UNGUARDED_FOR_TESTS:
@@ -524,7 +566,7 @@ def configure_egress(settings: Any, env: Optional[Mapping[str, str]] = None) -> 
             adaptive_collection=f"{settings.adaptive_collection}_egress_v1",
             tools_enabled=True,
         )
-        install_guard(EgressGuard(policy))
+        install_guard(EgressGuard(policy, require_denylist=True))
         return EgressSetup(configured, policy=policy)
     install_guard(None)
     if external_provider_configured(settings, env):

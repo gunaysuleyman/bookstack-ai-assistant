@@ -7,7 +7,7 @@ from typing import Any, Callable, Dict, List, Optional
 from adaptive.config import Settings
 from adaptive.contracts import AuthorizationScope, EvidenceAssessment, PageDocument, QueryPlan, RetrievalCandidate, SyncError
 from adaptive.egress_policy import (
-    EgressBinding, EgressDenied, EgressPolicy, bind_egress, current_binding, has_marker, normalize_text,
+    EgressBinding, EgressDenied, EgressPolicy, bind_egress, current_binding, derived_from, has_marker, normalize_text,
 )
 from adaptive.hybrid import HybridSearcher, dedupe_candidates, rank_candidates
 from adaptive.language import fixed_text, small_talk_reply
@@ -331,18 +331,12 @@ class AdaptiveEngine:
         return live
 
     def _recheck_live_page(self, page_id: int) -> Optional[PageDocument]:
-        """Re-verification before a retry or fallback attempt: live reads, nothing from this request's cache."""
-        binding = current_binding()
-        if binding is not None:
-            binding.cache.pop("live", None)
+        """Re-verification before an outbound call (the binding dropped its live caches first)."""
         return self._bind_live_page(page_id)
 
     def _recheck_catalog(self, page_ids: List[int]) -> List[int]:
-        binding = current_binding()
-        if binding is None:
+        if current_binding() is None:
             return []
-        binding.cache.pop("catalog", None)
-        binding.cache.pop("live", None)
         try:
             return self._policy_catalog_ids(list(page_ids))
         except ValueError:
@@ -462,13 +456,19 @@ class AdaptiveEngine:
         return sorted(page.page_id for page in verified)
 
     def _catalog_origins_allowed(self, stored: PageDocument, live: dict) -> bool:
-        """Every page an image of this page was uploaded to must still exist and sit in an allowed place."""
-        for origin in stored.image_origins:
+        """Every page an image of this page was uploaded to (unchanged since indexing), and every page it links
+        to, must still exist and sit in an allowed place."""
+        image_owners = {origin.page_id for origin in stored.image_origins}
+        for origin in [*stored.image_origins, *stored.linked_pages]:
+            if origin.page_id == stored.page_id:
+                continue
             page = live["pages"].get(origin.page_id)
             if page is None or self.policy.location_restriction(
                 origin.page_id, page["book_id"], page["chapter_id"],
             ) is not None:
                 return False
+            if origin.page_id in image_owners and str(page.get("updated_at") or "") != origin.updated_at:
+                return False  # the image description came from an older revision of its uploader page
         return True
 
     def _policy_current_page(self, current_page, scope: AuthorizationScope) -> Optional[dict]:
@@ -955,13 +955,15 @@ class AdaptiveEngine:
                 search_options = {}
                 if search_tool == "document_search" and self.settings.multi_query:
                     search_options["judge_candidates"] = self._judge_candidate_limit()
-                followup = self._admit_payload(self.tools.execute(
-                    search_tool,
-                    {"query": followup_query, "limit": self.settings.max_tool_result_passages},
-                    scope,
-                    current_page=current_page,
-                    **search_options,
-                ))
+                # The judge wrote this query after reading the evidence: its embedding declares those pages.
+                with derived_from(trace.get("judged_page_ids") or []) if self.policy is not None else nullcontext():
+                    followup = self._admit_payload(self.tools.execute(
+                        search_tool,
+                        {"query": followup_query, "limit": self.settings.max_tool_result_passages},
+                        scope,
+                        current_page=current_page,
+                        **search_options,
+                    ))
                 if followup.get("ok") and followup.get("passages"):
                     followup_step = {"name": search_tool, "payload": followup}
                     kept = [
