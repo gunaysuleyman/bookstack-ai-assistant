@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 from typing import Annotated, Any, Dict, List, Optional
 from urllib.parse import urlparse
@@ -35,7 +36,7 @@ from adaptive.vector_index import VectorIndex
 from adaptive.worker import IndexWorker
 from adaptive.provider import collect_turn_usages, complete_llm, summarize_turn
 from rag_engine import RAGEngine
-from sync import BookStackSync
+from sync import BookStackSync, DenylistIncomplete
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("RAGService")
@@ -330,13 +331,58 @@ def _handle_job(job) -> None:
             _refresh_book(int(book_id))
 
 
+DENYLIST_MAX_AGE_S = float(os.getenv("RAG_DENYLIST_REFRESH_S", "900"))
+_DENYLIST_TICK_S = 60.0
+_denylist_refresher: Optional[threading.Thread] = None
+
+
 def _refresh_restricted_identifiers(force: bool = False) -> None:
-    """Load the guard's denylist from the policy and BookStack's live catalog (counts only are ever logged)."""
+    """Load the guard's denylist from the policy and BookStack's live catalog (counts only are ever logged).
+
+    Refreshes when forced, not loaded, or flagged by a page newly found in a denied place. A refresh that cannot
+    resolve every denied id unloads the denylist (no egress) and raises."""
     guard = active_guard()
-    if guard is None or egress_policy is None or (guard.denylist.loaded and not force):
+    if guard is None or egress_policy is None:
         return
-    guard.denylist.replace(sync_engine.restricted_identifiers())
+    if guard.denylist.loaded and not force and not guard.denylist.needs_refresh:
+        return
+    try:
+        restricted = sync_engine.restricted_identifiers()
+    except DenylistIncomplete:
+        guard.denylist.mark_incomplete()
+        logger.error("Egress denylist incomplete: a denied id is not visible to the BookStack token; egress is off")
+        raise
+    guard.denylist.replace(restricted)
     logger.info("Egress denylist refreshed: %s", guard.denylist.summary())
+
+
+def _denylist_refresh_tick() -> None:
+    """Periodic refresh: when not loaded, flagged, or older than DENYLIST_MAX_AGE_S. Errors are logged only."""
+    guard = active_guard()
+    if guard is None or egress_policy is None:
+        return
+    aged = time.time() - guard.denylist.loaded_at > DENYLIST_MAX_AGE_S
+    try:
+        _refresh_restricted_identifiers(force=aged)
+    except Exception as exc:
+        logger.warning("Egress denylist refresh failed: %s", type(exc).__name__)
+
+
+def _policy_startup(start_refresher: bool = True) -> None:
+    """Load the denylist at startup (a restarted service with a populated index is ready without a request) and
+    keep it fresh in the background."""
+    global _denylist_refresher
+    _denylist_refresh_tick()
+    if not start_refresher or (_denylist_refresher is not None and _denylist_refresher.is_alive()):
+        return
+
+    def loop():
+        while True:
+            time.sleep(_DENYLIST_TICK_S)
+            _denylist_refresh_tick()
+
+    _denylist_refresher = threading.Thread(target=loop, name="egress-denylist", daemon=True)
+    _denylist_refresher.start()
 
 
 def _handle_policy_job(job) -> None:
@@ -361,6 +407,8 @@ def _handle_policy_job(job) -> None:
         state_store.set_flag(POLICY_RECONCILE_FLAG, str(time.time()))
     elif job.event in {"book_refresh", "chapter_refresh"}:
         _refresh_policy_container(job.payload)
+    # A page found newly restricted in this job may still have its name on the allowed list.
+    _refresh_restricted_identifiers()
 
 
 POLICY_RECONCILE_FLAG = "policy_full_reconcile_completed"
@@ -816,6 +864,7 @@ def startup_event():
         if settings.adaptive_indexing:
             adaptive_indexer.recover()
         if egress_policy is not None:
+            _policy_startup()
             _enforce_policy_with_cleanup()
             if not state_store.conn.execute("SELECT 1 FROM page_state LIMIT 1").fetchone() and not any(
                 state_store.job_counts().get(status, 0) for status in ("queued", "leased")

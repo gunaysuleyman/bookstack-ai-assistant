@@ -408,9 +408,13 @@ class BookStackSync:
         guard = active_guard()
         if guard is None:
             return
+        newly = not guard.denylist.has_page(int(page_id))
         guard.denylist.add(
             names=[str(page_data.get("name") or "")], slugs=[str(page_data.get("slug") or "")], page_ids=[int(page_id)],
         )
+        if newly:
+            # Its name may still be on the allowed list (it was allowed until now): a full refresh re-sorts it.
+            guard.denylist.needs_refresh = True
 
     def _ingest_rechecker(self, text_page: PageDocument):
         """Live re-check before each vision call: the page (and image owners) must load, be allowed and unchanged."""
@@ -722,6 +726,17 @@ class BookStackSync:
             if _int(attachment.get("uploaded_to")) in denied_pages and attachment.get("name"):
                 restricted.names.add(str(attachment["name"]))
         restricted.page_ids |= {page_id for page_id in denied_pages if page_id > 0}
+        # Fail closed: a denied id this token cannot list (missing, or hidden from the token) leaves the denylist
+        # without that entity's names. The ingest token must be able to read restricted entities' metadata.
+        listed_books = {_int(row.get("id")) for row in books}
+        listed_chapters = {_int(row.get("id")) for row in chapters}
+        listed_pages = {_int(row.get("id")) for row in pages}
+        unresolved = (
+            len(set(policy.book_ids) - listed_books) + len(set(policy.chapter_ids) - listed_chapters)
+            + len(set(policy.page_ids) - listed_pages)
+        )
+        if unresolved:
+            raise DenylistIncomplete(f"Denylist incomplete: {unresolved} denied ids are not visible to the BookStack token")
         return restricted
 
     def index_loaded_page(self, page: PageDocument) -> None:

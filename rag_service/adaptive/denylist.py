@@ -19,6 +19,7 @@ Names never appear in log lines or exception messages: only the category does.
 import html
 import re
 import threading
+import time
 import unicodedata
 from dataclasses import dataclass, field
 from typing import Iterable, Optional, Set
@@ -67,6 +68,11 @@ class RestrictedIdentifiers:
     def __init__(self):
         self._lock = threading.Lock()
         self.loaded = False
+        # "not_loaded", "loaded" or "incomplete" (a denied id could not be resolved: nothing may leave).
+        self.status = "not_loaded"
+        self.loaded_at = 0.0
+        # Set when a page newly found in a denied place may still have its name on the allowed list.
+        self.needs_refresh = False
         self._names: Set[str] = set()
         self._slugs: Set[str] = set()
         self._page_ids: Set[int] = set()
@@ -84,6 +90,15 @@ class RestrictedIdentifiers:
             self._allowed_slugs = {normalize_outbound(slug) for slug in restricted.allowed_slugs}
             self._add(restricted.names, restricted.slugs, restricted.page_ids)
             self.loaded = True
+            self.status = "loaded"
+            self.loaded_at = time.time()
+            self.needs_refresh = False
+
+    def mark_incomplete(self) -> None:
+        """A refresh could not resolve every denied id: fail closed until a complete refresh succeeds."""
+        with self._lock:
+            self.loaded = False
+            self.status = "incomplete"
 
     def add(self, *, names: Iterable[str] = (), slugs: Iterable[str] = (), page_ids: Iterable[int] = ()) -> None:
         """A page found restricted while indexing (e.g. created in a denied book since the last full refresh)."""
@@ -128,6 +143,6 @@ class RestrictedIdentifiers:
 
     def summary(self) -> dict:
         return {
-            "loaded": self.loaded, "restricted_names": len(self._names), "restricted_slugs": len(self._slugs),
+            "loaded": self.loaded, "status": self.status, "restricted_names": len(self._names), "restricted_slugs": len(self._slugs),
             "restricted_page_ids": len(self._page_ids),
         }
