@@ -385,7 +385,9 @@ class ToolRegistry:
             if name == "summarize_current_page":
                 return self._summarize_current_page(scope, current_page)
             if name == "search_current_page":
-                return self._search_current_page(DocumentSearchArgs.model_validate(args or {}), scope, current_page)
+                return self._search_current_page(
+                    DocumentSearchArgs.model_validate(args or {}), scope, current_page, original_query=original_query,
+                )
             if name == "document_search":
                 return self._document_search(
                     DocumentSearchArgs.model_validate(args or {}), scope,
@@ -476,7 +478,8 @@ class ToolRegistry:
         return {"ok": True, "query": parsed.query, "queries": queries, "passages": serialize_passages(selected[:limit])}
 
     def _search_current_page(
-        self, parsed: DocumentSearchArgs, scope: AuthorizationScope, current_page: Optional[Dict[str, Any]]
+        self, parsed: DocumentSearchArgs, scope: AuthorizationScope, current_page: Optional[Dict[str, Any]],
+        *, original_query: str = "",
     ) -> Dict[str, Any]:
         page_id = _page_id(current_page)
         if page_id is None:
@@ -487,7 +490,8 @@ class ToolRegistry:
         if state is None or state["status"] != "published" or not state["active_revision"]:
             return {"ok": False, "error": "not_found"}
         page_scope = scope.model_copy(update={"is_admin": False, "allowed_page_ids": [page_id]})
-        result = self._document_search(parsed, page_scope)
+        # The user's own words are searched too, as for document_search (the route query is a restatement).
+        result = self._document_search(parsed, page_scope, original_query=original_query)
         result["page_id"] = page_id
         return result
 

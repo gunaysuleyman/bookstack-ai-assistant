@@ -856,7 +856,9 @@ class AdaptiveEngine:
         if not decision["tool"]:
             return {"ok": True, "intent": decision["intent"]}
         metadata = {}
-        if decision["tool"] == "document_search" and (self.settings.multi_query or self.settings.reranker_enabled):
+        if decision["tool"] in {"document_search", "search_current_page"} and (
+            self.settings.multi_query or self.settings.reranker_enabled
+        ):
             metadata["original_query"] = original_query
         if decision["tool"] == "document_search" and self.settings.multi_query:
             metadata["judge_candidates"] = self._judge_candidate_limit()
@@ -1209,7 +1211,7 @@ class AdaptiveEngine:
         sources = []
         if answer_text:
             answer_text = self._strip_unknown_pages(answer_text, selected)
-            if partial_summary and "partial" not in answer_text.lower():
+            if partial_summary and answer_text and "partial" not in answer_text.lower():
                 answer_text = f"Partial summary of the available sections:\n\n{answer_text}"
             sources = self._sources_for_answer(answer_text, selected, scope)
             if _EMAIL.search(answer_text) and not sources:
@@ -1218,9 +1220,11 @@ class AdaptiveEngine:
         if not answer_text:
             # Never hand the user an empty answer: budget stop, model error, or
             # an answer that cited only unknown pages all end here.
-            answer_text = _missing_answer(query)
             sources = []
-            if stop_reason not in ("budget", "model_error"):
+            if stop_reason in ("budget", "model_error"):
+                answer_text = _search_unavailable(query)
+            else:
+                answer_text = _missing_answer(query)
                 stop_reason = "missing"
         finished = self._finish(answer_text, sources, stop_reason, 1, plan, [], evidence_tokens, diagnostics)
         return self._with_routing(finished, trace, routing, reroute_reason)
