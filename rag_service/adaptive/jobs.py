@@ -1,6 +1,7 @@
 from typing import Callable, Optional, Sequence
 
 from adaptive.contracts import PageDocument, SyncError, SyncJob
+from adaptive.egress_policy import EgressDenied
 from adaptive.indexer import Indexer, plan_reconciliation
 from adaptive.store import StateStore
 
@@ -50,7 +51,12 @@ def apply_page_job(job: SyncJob, indexer: Indexer, loader: PageLoader, legacy=No
         return "ignored"
     document = document_from_payload(job.payload, job.generation) if trust_payload else None
     if document is None:
-        loaded = loader(job.page_id)
+        try:
+            loaded = loader(job.page_id)
+        except EgressDenied as exc:
+            # A refused step (e.g. a vision call after the page moved) holds the page back; it is not retried.
+            indexer.hold_back(job.page_id, job.generation, exc)
+            return "held_back"
         if loaded is None:
             if legacy is not None:
                 legacy.delete_page(job.page_id)
@@ -94,6 +100,9 @@ def apply_reconcile(
     for page_id in plan["upserts"]:
         try:
             loaded = loader(page_id)
+        except EgressDenied as exc:
+            indexer.hold_back(page_id, next_generation(store, page_id), exc)
+            continue
         except Exception:
             read_errors += 1
             continue

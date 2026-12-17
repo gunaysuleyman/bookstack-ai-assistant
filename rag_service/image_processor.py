@@ -11,7 +11,7 @@ from bs4 import BeautifulSoup
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urljoin, urlparse
 
-from adaptive.egress_policy import authorize_outbound, has_marker
+from adaptive.egress_policy import EgressDenied, authorize_outbound, has_marker
 from adaptive.provider import complete_llm, redact_secrets
 
 logger = logging.getLogger("ImageProcessor")
@@ -453,6 +453,9 @@ class ImageProcessor:
                     image_descriptions[src] = desc
                     if origins_out is not None and origins:
                         origins_out[src] = list(origins)
+            except EgressDenied:
+                # A refusal is never swallowed: the caller holds the whole page back.
+                raise
             except Exception as exc:
                 logger.error("Error processing image %s for page %s: %s", src, page_id, exc)
         return image_descriptions

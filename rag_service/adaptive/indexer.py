@@ -2,7 +2,7 @@ import hashlib
 import json
 import logging
 import uuid
-from typing import List, Optional, Sequence
+from typing import Callable, List, Optional, Sequence
 
 from adaptive.chunking import chunk_document
 from adaptive.config import Settings
@@ -42,6 +42,8 @@ class Indexer:
         settings: Settings,
         approvals: Optional[RevisionApprovals] = None,
         policy: Optional[EgressPolicy] = None,
+        *,
+        live_loader: Optional[Callable[[int], Optional[PageDocument]]] = None,
     ):
         if approvals is not None and policy is not None:
             raise ValueError("Use either revision approvals or the egress policy")
@@ -52,6 +54,8 @@ class Indexer:
         self.settings = settings
         self.approvals = approvals
         self.policy = policy
+        # Policy mode: reads a page live from BookStack, so every embedding call re-verifies the page first.
+        self.live_loader = live_loader
         self.fail_fts = False
         self.stop_after: Optional[str] = None
 
@@ -65,6 +69,8 @@ class Indexer:
             # Evaluated before chunking and embedding: restricted pages lose every chunk, vector and catalog row.
             logger.info("Page %s is restricted by the egress policy; tombstoning", page.page_id)
             return self.delete(page.page_id, generation)
+        if self.policy is not None and self.live_loader is None:
+            raise EgressConfigError("Policy indexing needs a live BookStack loader to re-verify pages before embedding")
         state = self.store.get_page_state(page.page_id)
         if state and int(state["generation"]) > generation:
             return "stale"
@@ -139,14 +145,19 @@ class Indexer:
                     "index_version": self.settings.index_version,
                 }
             )
-        ingest = EgressBinding()
+        ingest = EgressBinding(recheck=self._live_recheck(page)) if self.policy is not None else EgressBinding()
         ingest.grant([page])
-        with bind_egress(ingest):
-            self.vectors.add(
-                [child.chunk_id for child in children],
-                [child.embed_text for child in children],
-                metadatas,
-            )
+        try:
+            with bind_egress(ingest):
+                self.vectors.add(
+                    [child.chunk_id for child in children],
+                    [child.embed_text for child in children],
+                    metadatas,
+                )
+        except EgressDenied as exc:
+            ids = self.store.discard_revision(revision_id)
+            self.vectors.delete(ids)
+            return self.hold_back(page.page_id, generation, exc)
         if self.stop_after == "vectors":
             return "stopped_after_vectors"
         try:
@@ -177,6 +188,28 @@ class Indexer:
         self.vectors.delete(old_ids)
         self.store.clear_gc(old_ids)
         return "published"
+
+    def _live_recheck(self, page: PageDocument):
+        """Before each embedding call: the page must still be live, allowed and at the revision being indexed."""
+
+        def recheck(page_id: int) -> Optional[PageDocument]:
+            if page_id != page.page_id:
+                return None
+            live = self.live_loader(page_id)
+            if live is None or not self.policy.allows(live):
+                return None
+            if (live.book_id, live.chapter_id, live.updated_at) != (page.book_id, page.chapter_id, page.updated_at):
+                return None
+            return live
+
+        return recheck
+
+    def hold_back(self, page_id: int, generation: int, exc: Optional[EgressDenied] = None) -> str:
+        """A step for this page was refused by the egress guard: nothing of it is embedded or published."""
+        category = getattr(exc, "category", "refused") if exc is not None else "refused"
+        logger.warning("Page %s held back: an outbound request for it was refused (%s)", page_id, category)
+        self.delete(page_id, generation)
+        return "held_back"
 
     def delete(self, page_id: int, generation: int) -> str:
         ids = self.store.tombstone(page_id, generation)
