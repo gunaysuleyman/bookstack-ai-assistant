@@ -154,6 +154,11 @@ class EgressPolicy:
             for target in page.linked_pages
         ):
             return "denied_link_target"
+        if any(
+            self.location_restriction(target.page_id, target.book_id, target.chapter_id) is not None
+            for target in page.included_pages
+        ):
+            return "denied_include"
         if any(has_marker(text) for text in _page_texts(page)):
             return "marker"
         return None

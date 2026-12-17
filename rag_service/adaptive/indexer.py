@@ -190,7 +190,15 @@ class Indexer:
         return "published"
 
     def _live_recheck(self, page: PageDocument):
-        """Before each embedding call: the page must still be live, allowed and at the revision being indexed."""
+        """Before each embedding call: the page must still be live, allowed and at the revision being indexed, and
+        so must every page its text depends on: image owners and included pages (same revision), link targets
+        (still allowed)."""
+
+        def current(page_id: int, updated_at: Optional[str]) -> bool:
+            live = self.live_loader(page_id)
+            if live is None or live.page_id != page_id or not self.policy.allows(live):
+                return False
+            return updated_at is None or live.updated_at == updated_at
 
         def recheck(page_id: int) -> Optional[PageDocument]:
             if page_id != page.page_id:
@@ -200,6 +208,14 @@ class Indexer:
                 return None
             if (live.book_id, live.chapter_id, live.updated_at) != (page.book_id, page.chapter_id, page.updated_at):
                 return None
+            dependencies = [
+                *((ref.page_id, ref.updated_at) for ref in page.image_origins),
+                *((ref.page_id, ref.updated_at) for ref in page.included_pages),
+                *((ref.page_id, None) for ref in page.linked_pages),
+            ]
+            for dependency_id, updated_at in dependencies:
+                if dependency_id != page.page_id and not current(dependency_id, updated_at):
+                    return None
             return live
 
         return recheck

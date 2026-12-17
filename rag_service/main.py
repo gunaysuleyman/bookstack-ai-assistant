@@ -376,7 +376,7 @@ def _enforce_policy_with_cleanup() -> None:
 def _after_policy_page_job(page_id: int) -> None:
     """When a page leaves the index, its image descriptions go too and pages showing its images are redone."""
     cleanup_unpublished(state_store, sync_engine.image_processor, [page_id])
-    requeue_stale_dependents(state_store)
+    requeue_stale_dependents(state_store, changed_after_indexing=True)
 
 
 def _refresh_policy_container(payload: dict) -> None:

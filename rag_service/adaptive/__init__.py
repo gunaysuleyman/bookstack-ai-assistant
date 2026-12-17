@@ -5,5 +5,7 @@
 # pc-v3 may still hold raw links, which the egress guard refuses, so they must be rebuilt.
 # pc-v5: policy page text comes from rendered HTML only with allowlisted link text; pc-v4 chunks could hold
 # raw-markdown links that the old parser missed, so they are rebuilt too.
-SCHEMA_VERSION = "pc-v5"
+# pc-v6: pages record the pages BookStack rendered into them ({{@id}} includes) and are held back when one is
+# restricted; pc-v5 pages were indexed without that check.
+SCHEMA_VERSION = "pc-v6"
 INDEX_VERSION = "adaptive-2"

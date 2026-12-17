@@ -330,6 +330,16 @@ class AdaptiveEngine:
             linked = self._live_page(target.page_id)
             if linked is None or not self.policy.allows(linked):
                 return None
+        for included in stored.included_pages:
+            if included.page_id == page_id:
+                continue
+            if scope is not None and not scope.allows(included.page_id):
+                # BookStack renders an include with the reader's permissions; a reader who cannot see the
+                # included page must not get its content through this page.
+                return None
+            source = self._live_page(included.page_id)
+            if source is None or not self.policy.allows(source) or source.updated_at != included.updated_at:
+                return None
         return live
 
     def _recheck_live_page(self, page_id: int) -> Optional[PageDocument]:
@@ -462,10 +472,10 @@ class AdaptiveEngine:
         return sorted(page.page_id for page in verified)
 
     def _catalog_origins_allowed(self, stored: PageDocument, live: dict) -> bool:
-        """Every page an image of this page was uploaded to (unchanged since indexing), and every page it links
-        to, must still exist and sit in an allowed place."""
-        image_owners = {origin.page_id for origin in stored.image_origins}
-        for origin in [*stored.image_origins, *stored.linked_pages]:
+        """Every page an image of this page was uploaded to or whose content it includes (both unchanged since
+        indexing), and every page it links to, must still exist and sit in an allowed place."""
+        image_owners = {origin.page_id for origin in [*stored.image_origins, *stored.included_pages]}
+        for origin in [*stored.image_origins, *stored.linked_pages, *stored.included_pages]:
             if origin.page_id == stored.page_id:
                 continue
             page = live["pages"].get(origin.page_id)

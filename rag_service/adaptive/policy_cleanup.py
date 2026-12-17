@@ -47,14 +47,22 @@ def cleanup_unpublished(store: StateStore, processor, page_ids: Iterable[int]) -
     return cleaned
 
 
-def requeue_stale_dependents(store: StateStore) -> List[int]:
+def requeue_stale_dependents(store: StateStore, *, changed_after_indexing: bool = False) -> List[int]:
     """Queue pages whose image origins or link targets no longer match the published pages they refer to.
 
     A page stores where each image owner and link target lived, and its revision, when it was indexed. When one of
     them moves, changes or leaves the index, the referring page is re-indexed so its stored text is rebuilt (image
     descriptions re-checked, link text removed when the target became restricted). Live binding holds the page
     back from answers until then.
+
+    ``changed_after_indexing`` (after every page job): only a target whose state changed after the referring page
+    was last processed counts. A target that is allowed but not indexed (empty, held back) stays unpublished when
+    the referring page is redone, and without this the two would requeue each other forever.
     """
+    touched = {
+        int(row["page_id"]): float(row["updated_at"] or 0.0)
+        for row in store.conn.execute("SELECT page_id, updated_at FROM page_state").fetchall()
+    }
     rows = store.conn.execute(
         """
         SELECT p.page_id, r.page_json FROM page_state p
@@ -70,12 +78,14 @@ def requeue_stale_dependents(store: StateStore) -> List[int]:
         except ValueError:
             continue
         current[page.page_id] = page
-        if page.image_origins or page.linked_pages:
+        if page.image_origins or page.linked_pages or page.included_pages:
             referring.append(page)
     queued = []
     for page in referring:
-        for ref in [*page.image_origins, *page.linked_pages]:
+        for ref in [*page.image_origins, *page.linked_pages, *page.included_pages]:
             if ref.page_id == page.page_id:
+                continue
+            if changed_after_indexing and touched.get(ref.page_id, 0.0) < touched.get(page.page_id, 0.0):
                 continue
             target = current.get(ref.page_id)
             if target is None or (target.book_id, target.chapter_id, target.updated_at) != (

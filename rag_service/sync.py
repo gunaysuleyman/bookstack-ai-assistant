@@ -1,3 +1,4 @@
+import html as html_module
 import os
 import re
 import logging
@@ -15,7 +16,13 @@ from image_processor import ImageProcessor
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("BookStackSync")
+_INCLUDE_TAG = re.compile(r"\{\{@\s*(\d+)")
+_MAX_INCLUDE_DEPTH = 5
 _IMAGE_VARIANT = re.compile(r"/(?:scaled-\d+-\d*|thumbs-\d+-\d+)/")
+
+
+class DenylistIncomplete(SyncError):
+    """A denied book, chapter or page id is not visible to the BookStack token."""
 
 
 def _int(value) -> int:
@@ -272,6 +279,17 @@ class BookStackSync:
             self._note_restricted(page_id, page_data)
             logger.info("Page %s is restricted by the egress policy (%s); it will not be indexed", page_id, located)
             return None
+        # BookStack renders {{@id}} includes into `html` with the API token's permissions. The unrendered source is
+        # read only to find them; every included page must be allowed, or the whole page is held back.
+        include_ids = self._include_ids(page_id, page_data)
+        included: List[ImageOrigin] = []
+        if resolve_links or with_images:
+            resolved = self._resolve_includes(page_id, include_ids)
+            if resolved is None:
+                logger.info("Page %s includes a restricted, missing or unreadable page; it will not be indexed", page_id)
+                return None
+            included = resolved
+        dependencies = {"included_pages": included, "include_ids": include_ids}
         rewriter = None
         if resolve_links or with_images:
             # Links into BookStack lose their URL; any link not to an external host or an allowed page loses its text.
@@ -286,7 +304,7 @@ class BookStackSync:
         linked = self._linked_refs(rewriter, page_id)
         if linked is None:
             return None
-        text_page = self._policy_document(page_id, page_data, text_markdown, linked_pages=linked)
+        text_page = self._policy_document(page_id, page_data, text_markdown, linked_pages=linked, **dependencies)
         reason = self.policy.restriction(text_page)
         if reason is not None:
             logger.info("Page %s is restricted by the egress policy (%s); it will not be indexed", page_id, reason)
@@ -328,11 +346,55 @@ class BookStackSync:
             visuals=visuals,
             image_origins=origins,
             linked_pages=linked,
+            **dependencies,
         )
         if not self.policy.allows(page):
             logger.warning("Page %s image descriptions failed the egress policy; indexing text only", page_id)
             return text_page
         return page
+
+    @staticmethod
+    def _include_ids(page_id: int, page_data: Dict[str, Any]) -> List[int]:
+        """Page ids named by {{@id}} / {{@id#section}} include tags in the unrendered source (raw_html, markdown)."""
+        raw = page_data.get("raw_html")
+        if not isinstance(raw, str):
+            # Without the source, includes in the rendered html cannot be told apart from the page's own text.
+            raise SyncError(f"BookStack page {page_id} returned no raw_html; includes cannot be checked")
+        markdown = page_data.get("markdown")
+        source = raw + "\n" + (markdown if isinstance(markdown, str) else "")
+        for _ in range(5):
+            decoded = html_module.unescape(source)
+            if decoded == source:
+                break
+            source = decoded
+        return sorted({int(match) for match in _INCLUDE_TAG.findall(source)} - {int(page_id)})
+
+    def _resolve_includes(self, page_id: int, include_ids: List[int]) -> Optional[List[ImageOrigin]]:
+        """Every page rendered into this one, nested includes too, each live and policy-allowed; None otherwise."""
+        seen = {int(page_id)}
+        resolved: List[ImageOrigin] = []
+        frontier = list(include_ids)
+        for _depth in range(_MAX_INCLUDE_DEPTH):
+            if not frontier:
+                return resolved
+            following = []
+            for included_id in frontier:
+                if included_id in seen:
+                    continue
+                seen.add(included_id)
+                try:
+                    source = self.load_page(included_id, 10.0, with_images=False)
+                except SyncError:
+                    return None
+                if source is None or source.page_id != included_id or not self.policy.allows(source):
+                    return None
+                resolved.append(ImageOrigin(
+                    page_id=source.page_id, book_id=source.book_id, chapter_id=source.chapter_id,
+                    updated_at=source.updated_at,
+                ))
+                following.extend(source.include_ids)
+            frontier = following
+        return None if [item for item in frontier if item not in seen] else resolved
 
     def _page_base_url(self, page_id: int, page_data: Dict[str, Any]) -> str:
         """The page's own URL in BookStack: relative links on it resolve against this."""

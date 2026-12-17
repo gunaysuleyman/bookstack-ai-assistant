@@ -123,6 +123,10 @@ class PageDocument(BaseModel):
     image_origins: List[ImageOrigin] = Field(default_factory=list)
     # Allowed BookStack pages this page links to; the link text stays only while they stay allowed.
     linked_pages: List[ImageOrigin] = Field(default_factory=list)
+    # Pages whose content BookStack rendered into this page ({{@id}} includes, nested ones too), as indexed.
+    included_pages: List[ImageOrigin] = Field(default_factory=list)
+    # Include tags found in the page's unrendered source (live reads; resolved into included_pages when indexing).
+    include_ids: List[int] = Field(default_factory=list)
 
     def shelf_label(self) -> str:
         names = [name for name in self.shelf_names if name]
