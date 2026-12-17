@@ -1,20 +1,30 @@
 import os
+import re
 import sqlite3
 import hashlib
 import base64
+import binascii
+import json
 import logging
 import httpx
 from bs4 import BeautifulSoup
-from typing import Dict, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urljoin, urlparse
 
+from adaptive.egress_policy import authorize_outbound, has_marker
 from adaptive.provider import complete_llm, redact_secrets
 
 logger = logging.getLogger("ImageProcessor")
 IMAGE_PROMPT_VERSION = os.getenv("IMAGE_PROMPT_VERSION", "v1")
+_DATA_IMAGE = re.compile(r"^data:(image/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=\s]+)$", re.IGNORECASE)
+
+# (src, containing page id) -> page ids whose policy must allow the image, or None when its origin is unknown.
+OriginResolver = Callable[[str, int], Optional[List[int]]]
+
 
 class ImageProcessor:
-    def __init__(self, db_dir: Optional[str] = None):
+    def __init__(self, db_dir: Optional[str] = None, origin_resolver: Optional[OriginResolver] = None):
+        self.origin_resolver = origin_resolver
         self.vision_provider = os.getenv("IMAGE_VISION_PROVIDER", "gemini").strip().lower()
         if self.vision_provider not in {"gemini", "openai"}:
             raise ValueError(f"Unsupported IMAGE_VISION_PROVIDER: {self.vision_provider}")
@@ -64,6 +74,9 @@ class ImageProcessor:
                         PRIMARY KEY (page_id, image_url, alt_text)
                     )
                 """)
+                columns = {row[1] for row in cursor.execute("PRAGMA table_info(page_image_cache)").fetchall()}
+                if "origin_page_ids" not in columns:
+                    cursor.execute("ALTER TABLE page_image_cache ADD COLUMN origin_page_ids TEXT NOT NULL DEFAULT '[]'")
                 conn.commit()
             logger.info(f"Image descriptions SQLite database initialized at {self.db_path}")
         except Exception as e:
@@ -124,7 +137,9 @@ class ImageProcessor:
             "Output your analysis in structured, clean Markdown with bullet points."
         )
 
-    def analyze_image_with_openai(self, image_bytes: bytes, mime_type: str, alt_text: str = "") -> str:
+    def analyze_image_with_openai(
+        self, image_bytes: bytes, mime_type: str, alt_text: str = "", page_ids: Optional[Sequence[int]] = None,
+    ) -> str:
         prompt = self._analysis_prompt(alt_text)
         data_url = f"data:{mime_type};base64,{base64.b64encode(image_bytes).decode('ascii')}"
         content = {
@@ -149,9 +164,13 @@ class ImageProcessor:
             max_retries=0,
             max_output_tokens=4000 if high_budget else 1000,
             reasoning_effort=self.vision_reasoning_effort,
+            egress_page_ids=page_ids,
+            egress_kind="vision",
         ).text
 
-    def analyze_image_with_gemini(self, image_bytes: bytes, mime_type: str, alt_text: str = "") -> str:
+    def analyze_image_with_gemini(
+        self, image_bytes: bytes, mime_type: str, alt_text: str = "", page_ids: Optional[Sequence[int]] = None,
+    ) -> str:
         """Generate an image description using Gemini's inline image input."""
         if not self.gemini_key:
             logger.warning("No GEMINI_API_KEY found, skipping vision analysis.")
@@ -183,6 +202,7 @@ class ImageProcessor:
         last_err = None
         for model_name in models_to_try:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+            authorize_outbound("vision", "image_indexing", payload, page_ids)
             try:
                 with httpx.Client(timeout=60.0) as client:
                     res = client.post(url, headers={"x-goog-api-key": self.gemini_key}, json=payload)
@@ -277,18 +297,68 @@ class ImageProcessor:
                 return payload, response.headers.get("etag", ""), response.headers.get("last-modified", "")
         return None
 
-    def _save_image_cache(self, src: str, page_id: int, img_hash: str, alt: str, desc: str, etag: str, last_modified: str) -> None:
+    def _save_image_cache(
+        self, src: str, page_id: int, img_hash: str, alt: str, desc: str, etag: str, last_modified: str,
+        origin_page_ids: Optional[Sequence[int]] = None,
+    ) -> None:
+        origins = json.dumps(sorted({int(item) for item in (origin_page_ids or [page_id])}))
         with self._get_connection() as conn:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO page_image_cache (
                     image_url, page_id, image_hash, alt_text, visual_description,
-                    vision_model, prompt_version, etag, last_modified, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                    vision_model, prompt_version, etag, last_modified, origin_page_ids, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 """,
-                (src, page_id, img_hash, alt, desc, self.cache_model, os.getenv("IMAGE_PROMPT_VERSION", IMAGE_PROMPT_VERSION), etag, last_modified),
+                (src, page_id, img_hash, alt, desc, self.cache_model, os.getenv("IMAGE_PROMPT_VERSION", IMAGE_PROMPT_VERSION), etag, last_modified, origins),
             )
             conn.commit()
+
+    def dependent_pages(self, origin_page_id: int) -> List[int]:
+        """Pages whose cached image descriptions came from an image uploaded to ``origin_page_id``."""
+        with self._get_connection() as conn:
+            rows = conn.execute("SELECT page_id, origin_page_ids FROM page_image_cache").fetchall()
+        pages = set()
+        for page_id, raw in rows:
+            try:
+                origins = {int(item) for item in json.loads(raw or "[]")}
+            except (TypeError, ValueError):
+                origins = set()
+            if int(origin_page_id) in origins:
+                pages.add(int(page_id))
+        return sorted(pages)
+
+    def purge_page(self, page_id: int) -> int:
+        """Drop descriptions stored for a page and for images that page uploaded."""
+        dependents = self.dependent_pages(page_id)
+        with self._get_connection() as conn:
+            removed = conn.execute("DELETE FROM page_image_cache WHERE page_id = ?", (int(page_id),)).rowcount
+            rows = conn.execute("SELECT rowid, origin_page_ids FROM page_image_cache").fetchall()
+            for rowid, raw in rows:
+                try:
+                    origins = {int(item) for item in json.loads(raw or "[]")}
+                except (TypeError, ValueError):
+                    origins = {int(page_id)}
+                if int(page_id) in origins:
+                    removed += conn.execute("DELETE FROM page_image_cache WHERE rowid = ?", (rowid,)).rowcount
+            conn.commit()
+        logger.info("Purged %s image descriptions for page %s (%s dependent pages)", removed, page_id, len(dependents))
+        return removed
+
+    @staticmethod
+    def decode_data_image(src: str) -> Optional[bytes]:
+        match = _DATA_IMAGE.match(src.strip())
+        if not match:
+            return None
+        max_bytes = int(os.getenv("IMAGE_MAX_BYTES", "5000000"))
+        encoded = re.sub(r"\s+", "", match.group(2))
+        if len(encoded) > (max_bytes * 4) // 3 + 4:
+            return None
+        try:
+            payload = base64.b64decode(encoded, validate=True)
+        except (binascii.Error, ValueError):
+            return None
+        return payload if payload and len(payload) <= max_bytes else None
 
     def process_page_images(
         self,
@@ -318,8 +388,23 @@ class ImageProcessor:
             alt = img.get("alt", "").strip() or img.get("title", "").strip()
             if not src:
                 continue
+            origins = None
             try:
-                fetched = self.fetch_image_bytes(src, auth_headers=auth_headers, transport=transport)
+                if self.origin_resolver is not None:
+                    # Policy mode: the image's origin is verified before its bytes or alt text go anywhere.
+                    origins = self.origin_resolver(src, page_id)
+                    if not origins:
+                        logger.info("Skipping image with unverified origin on page %s", page_id)
+                        continue
+                    if has_marker(alt):
+                        continue
+                    if src.startswith("data:"):
+                        decoded = self.decode_data_image(src)
+                        fetched = (decoded, "", "") if decoded else None
+                    else:
+                        fetched = self.fetch_image_bytes(src, auth_headers=auth_headers, transport=transport)
+                else:
+                    fetched = self.fetch_image_bytes(src, auth_headers=auth_headers, transport=transport)
                 if not fetched:
                     continue
                 img_bytes, etag, last_modified = fetched
@@ -335,14 +420,21 @@ class ImageProcessor:
                         """,
                         (page_id, src, alt, img_hash, self.cache_model, prompt_version),
                     ).fetchone()
-                if cached and cached[0]:
-                    self._save_image_cache(src, page_id, img_hash, alt, cached[0], etag, last_modified)
+                if cached and cached[0] and not (origins is not None and has_marker(cached[0])):
+                    self._save_image_cache(src, page_id, img_hash, alt, cached[0], etag, last_modified, origins)
                     image_descriptions[src] = cached[0]
                     continue
                 mime_type = self._detect_mime_type(img_bytes, src)
-                desc = analyze_image(img_bytes, mime_type, alt_text=alt)
+                if origins is not None:
+                    desc = analyze_image(img_bytes, mime_type, alt_text=alt, page_ids=origins)
+                    if desc and has_marker(desc):
+                        # OCR of a restricted marker: never store or forward the description.
+                        logger.warning("Dropped an image description with a restricted marker on page %s", page_id)
+                        continue
+                else:
+                    desc = analyze_image(img_bytes, mime_type, alt_text=alt)
                 if desc:
-                    self._save_image_cache(src, page_id, img_hash, alt, desc, etag, last_modified)
+                    self._save_image_cache(src, page_id, img_hash, alt, desc, etag, last_modified, origins)
                     image_descriptions[src] = desc
             except Exception as exc:
                 logger.error("Error processing image %s for page %s: %s", src, page_id, exc)

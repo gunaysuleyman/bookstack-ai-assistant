@@ -51,6 +51,15 @@ class VectorIndex:
         if not ids:
             return
         self.embed_calls += 1
+        embed_documents = getattr(type(self.embedding_function), "embed_documents", None)
+        if callable(embed_documents):
+            # Provider embeddings carry the page id of every chunk so the egress guard can check it.
+            page_ids = [int(metadata["page_id"]) for metadata in metadatas]
+            embeddings = self.embedding_function.embed_documents(list(documents), page_ids)
+            self.collection.upsert(
+                ids=list(ids), documents=list(documents), metadatas=list(metadatas), embeddings=embeddings,
+            )
+            return
         self.collection.upsert(ids=list(ids), documents=list(documents), metadatas=list(metadatas))
 
     def delete(self, ids: Sequence[str]) -> None:

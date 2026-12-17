@@ -5,7 +5,7 @@ import os
 import re
 from contextlib import nullcontext
 from threading import Lock
-from typing import Dict, List
+from typing import Dict, List, Optional, Sequence
 
 import httpx
 
@@ -13,6 +13,7 @@ from adaptive.request_limits import remaining_request_seconds
 from chromadb.api.types import Documents, EmbeddingFunction, Embeddings
 from chromadb.utils import embedding_functions
 
+from adaptive.egress_policy import authorize_outbound
 from adaptive.provider import redact_secrets
 
 
@@ -100,10 +101,14 @@ class GeminiEmbeddingFunction(EmbeddingFunction[Documents]):
         self.transport = transport
 
     def __call__(self, input: Documents) -> Embeddings:
+        # Chroma's own path carries no page ids; the egress guard refuses it in policy mode.
         return self._embed(list(input), self.task_type)
 
+    def embed_documents(self, texts: Sequence[str], page_ids: Sequence[int]) -> Embeddings:
+        return self._embed(list(texts), self.task_type, page_ids=list(page_ids))
+
     def embed_query(self, text: str) -> List[float]:
-        return self._embed([text], "RETRIEVAL_QUERY")[0]
+        return self._embed([text], "RETRIEVAL_QUERY", kind="embedding_query")[0]
 
     @staticmethod
     def name() -> str:
@@ -128,16 +133,23 @@ class GeminiEmbeddingFunction(EmbeddingFunction[Documents]):
     def max_tokens(self) -> int:
         return 2048
 
-    def _embed(self, texts: List[str], task_type: str) -> Embeddings:
+    def _embed(
+        self, texts: List[str], task_type: str, *, page_ids: Optional[List[int]] = None,
+        kind: str = "embedding_document",
+    ) -> Embeddings:
         if not self.api_key:
             raise RuntimeError("GEMINI_API_KEY is required for Gemini embeddings")
         vectors: Embeddings = []
         for start in range(0, len(texts), self.batch_size):
             batch = [text if text else " " for text in texts[start : start + self.batch_size]]
-            vectors.extend(self._embed_batch(batch, task_type))
+            batch_ids = None if page_ids is None else page_ids[start : start + self.batch_size]
+            vectors.extend(self._embed_batch(batch, task_type, page_ids=batch_ids, kind=kind))
         return vectors
 
-    def _embed_batch(self, texts: List[str], task_type: str) -> Embeddings:
+    def _embed_batch(
+        self, texts: List[str], task_type: str, *, page_ids: Optional[List[int]] = None,
+        kind: str = "embedding_document",
+    ) -> Embeddings:
         model = self.model_id
         if not model.startswith("models/"):
             model = f"models/{model}"
@@ -153,6 +165,7 @@ class GeminiEmbeddingFunction(EmbeddingFunction[Documents]):
                 for text in texts
             ]
         }
+        authorize_outbound(kind, "query_embedding" if kind == "embedding_query" else "document_embedding", payload, page_ids)
         try:
             with httpx.Client(timeout=remaining_request_seconds(self.timeout_s), transport=self.transport) as client:
                 response = client.post(
@@ -204,6 +217,18 @@ class OpenAIEmbeddingFunction(EmbeddingFunction[Documents]):
         return "cosine"
 
     def __call__(self, input: Documents) -> Embeddings:
+        # Chroma's own path carries no page ids; the egress guard refuses it in policy mode.
+        return self._embed(list(input))
+
+    def embed_documents(self, texts: Sequence[str], page_ids: Sequence[int]) -> Embeddings:
+        return self._embed(list(texts), page_ids=list(page_ids))
+
+    def embed_query(self, text: str) -> List[float]:
+        return self._embed([text], kind="embedding_query")[0]
+
+    def _embed(
+        self, input: List[str], *, page_ids: Optional[List[int]] = None, kind: str = "embedding_document",
+    ) -> Embeddings:
         if not input:
             return []
         if not self.api_key:
@@ -217,11 +242,16 @@ class OpenAIEmbeddingFunction(EmbeddingFunction[Documents]):
         with client_context as client:
             for start in range(0, len(input), 32):
                 batch = [text if text and text.strip() else " " for text in input[start:start + 32]]
+                body = {"model": self.model_id, "input": batch, "encoding_format": "float"}
+                authorize_outbound(
+                    kind, "query_embedding" if kind == "embedding_query" else "document_embedding", body,
+                    None if page_ids is None else page_ids[start:start + 32],
+                )
                 try:
                     response = client.post(
                         "https://api.openai.com/v1/embeddings",
                         headers={"Authorization": f"Bearer {self.api_key}"},
-                        json={"model": self.model_id, "input": batch, "encoding_format": "float"},
+                        json=body,
                         timeout=remaining_request_seconds(60.0),
                     )
                     response.raise_for_status()

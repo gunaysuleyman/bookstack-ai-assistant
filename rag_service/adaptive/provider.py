@@ -4,10 +4,11 @@ import logging
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 import httpx
 
+from adaptive.egress_policy import authorize_outbound
 from adaptive.request_limits import remaining_request_seconds
 
 logger = logging.getLogger("RAGProvider")
@@ -170,6 +171,8 @@ def complete_llm(
     tool_config: Optional[Dict[str, Any]] = None,
     max_output_tokens: int = 800,
     reasoning_effort: str = "",
+    egress_page_ids: Optional[Sequence[int]] = None,
+    egress_kind: str = "llm",
 ) -> LLMResult:
     started = time.perf_counter()
     prompt_est = _estimate(system_instruction) + _estimate(user_prompt)
@@ -205,6 +208,9 @@ def complete_llm(
                     tool_config=tool_config,
                     max_output_tokens=max_output_tokens,
                     reasoning_effort=reasoning_effort,
+                    purpose=purpose,
+                    egress_page_ids=egress_page_ids,
+                    egress_kind=egress_kind,
                 )
                 usage = LLMUsage(
                     provider=provider,
@@ -259,42 +265,44 @@ def _call_once(
     tool_config: Optional[Dict[str, Any]] = None,
     max_output_tokens: int = 800,
     reasoning_effort: str = "",
+    purpose: str = "",
+    egress_page_ids: Optional[Sequence[int]] = None,
+    egress_kind: str = "llm",
 ) -> Dict[str, Any]:
-    with httpx.Client(timeout=timeout_s, transport=transport) as client:
-        if provider == "openai":
+    if provider == "openai":
+        payload = _responses_payload(
+            model_name=model_name,
+            system_instruction=system_instruction,
+            user_prompt=user_prompt,
+            contents=contents,
+            tools=tools,
+            tool_config=tool_config,
+            max_output_tokens=max_output_tokens,
+            reasoning_effort=reasoning_effort,
+        )
+        # The single egress choke point: every attempt, retry and fallback model is checked before sending.
+        authorize_outbound(egress_kind, purpose, payload, egress_page_ids)
+        with httpx.Client(timeout=timeout_s, transport=transport) as client:
             response = client.post(
                 "https://api.openai.com/v1/responses",
                 headers={"Authorization": f"Bearer {api_key}"},
-                json=_responses_payload(
-                    model_name=model_name,
-                    system_instruction=system_instruction,
-                    user_prompt=user_prompt,
-                    contents=contents,
-                    tools=tools,
-                    tool_config=tool_config,
-                    max_output_tokens=max_output_tokens,
-                    reasoning_effort=reasoning_effort,
-                ),
+                json=payload,
             )
             response.raise_for_status()
             return _parse_responses_output(response.json())
 
-        payload: Dict[str, Any] = {
-            "systemInstruction": {"parts": [{"text": system_instruction}]},
-            "contents": contents
-            or [
-                {
-                    "role": "user",
-                    "parts": [{"text": user_prompt}],
-                }
-            ],
-            "generationConfig": {"maxOutputTokens": max_output_tokens},
-        }
-        if tools:
-            payload["tools"] = tools
-        if tool_config:
-            payload["toolConfig"] = tool_config
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+    payload: Dict[str, Any] = {
+        "systemInstruction": {"parts": [{"text": system_instruction}]},
+        "contents": contents or [{"role": "user", "parts": [{"text": user_prompt}]}],
+        "generationConfig": {"maxOutputTokens": max_output_tokens},
+    }
+    if tools:
+        payload["tools"] = tools
+    if tool_config:
+        payload["toolConfig"] = tool_config
+    authorize_outbound(egress_kind, purpose, payload, egress_page_ids)
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+    with httpx.Client(timeout=timeout_s, transport=transport) as client:
         response = client.post(
             url,
             headers={"x-goog-api-key": api_key},
