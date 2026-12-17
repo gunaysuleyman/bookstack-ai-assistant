@@ -4,7 +4,7 @@ import time
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Tuple
 
 import anyio
 
@@ -25,7 +25,11 @@ _NON_VECTOR_RESERVE_S = 12.0
 @dataclass
 class _VectorBudget:
     latest: float
-    remaining: float = _VECTOR_SEARCH_CAP_S
+    remaining: float
+    # Time spent inside vector searches on other work (see outside_vector_search); not charged to the cap.
+    excluded: float = 0.0
+    # The vector search in progress: the deadline outside it and its own (narrowed) deadline.
+    active: Optional[Tuple[Optional[float], float]] = None
 
 
 _vector_budget: ContextVar[Optional[_VectorBudget]] = ContextVar("rag_vector_budget", default=None)
@@ -60,7 +64,7 @@ def bind_vector_search_budget(request_seconds: float):
     outer_deadline = current_deadline()
     if outer_deadline is not None:
         deadline = min(deadline, outer_deadline)
-    token = _vector_budget.set(_VectorBudget(deadline - _NON_VECTOR_RESERVE_S))
+    token = _vector_budget.set(_VectorBudget(deadline - _NON_VECTOR_RESERVE_S, _VECTOR_SEARCH_CAP_S))
     try:
         yield
     finally:
@@ -75,14 +79,41 @@ def vector_search_budget():
         yield
         return
     started = time.monotonic()
-    token = _request_deadline.set(min(started + budget.remaining, budget.latest))
+    excluded = budget.excluded
+    enclosing = budget.active
+    narrowed = min(started + budget.remaining, budget.latest)
+    budget.active = (_request_deadline.get(), narrowed)
+    token = _request_deadline.set(narrowed)
     try:
         remaining_request_seconds()
         yield
         remaining_request_seconds()
     finally:
         _request_deadline.reset(token)
-        budget.remaining -= time.monotonic() - started
+        budget.active = enclosing
+        budget.remaining -= (time.monotonic() - started) - (budget.excluded - excluded)
+
+
+@contextmanager
+def outside_vector_search():
+    """Run work that is not vector search but happens inside one (the egress guard's live BookStack checks before
+    a query embedding) against the request deadline. Its time is not charged to the vector-search cap; the
+    reserve for the rest of the request still applies. Outside a vector search this changes nothing."""
+    budget = _vector_budget.get()
+    if budget is None or budget.active is None:
+        yield
+        return
+    outer, narrowed = budget.active
+    started = time.monotonic()
+    token = _request_deadline.set(outer)
+    try:
+        yield
+    finally:
+        _request_deadline.reset(token)
+        spent = time.monotonic() - started
+        budget.excluded += spent
+        budget.active = (outer, min(narrowed + spent, budget.latest))
+        _request_deadline.set(budget.active[1])
 
 
 class SearchAdmission:

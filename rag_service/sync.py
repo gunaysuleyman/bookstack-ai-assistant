@@ -63,12 +63,18 @@ class BookStackSync:
         if not self.token_id or not self.token_secret:
             raise SyncError("BookStack token id or secret is missing")
 
-    def _get_book_details(self, book_id: int, client: httpx.Client) -> Dict[str, Any]:
-        """Fetches parent book title and associated shelf names with caching."""
+    def _get_book_details(
+        self, book_id: int, client: httpx.Client, shared_reads: Optional[dict] = None,
+    ) -> Dict[str, Any]:
+        """Fetches parent book title and associated shelf names with caching.
+
+        ``shared_reads`` holds the reads of one live verification: a book is read once per verification."""
         if not book_id:
             return {"book_name": "General Library", "shelf_name": "General Shelf", "shelf_names": []}
         if not self.require_fresh_parents and book_id in self.book_cache:
             return self.book_cache[book_id]
+        if shared_reads is not None and ("book", book_id) in shared_reads:
+            return dict(shared_reads[("book", book_id)])
         try:
             url = f"{self.bookstack_url}/api/books/{book_id}"
             res = client.get(url, headers=self._get_headers())
@@ -87,6 +93,8 @@ class BookStackSync:
                 res_dict = {"book_name": bname, "shelf_name": sname, "shelf_names": names}
                 if not self.require_fresh_parents:
                     self.book_cache[book_id] = res_dict
+                if shared_reads is not None:
+                    shared_reads[("book", book_id)] = dict(res_dict, shelf_names=list(names))
                 return res_dict
         except Exception as e:
             logger.warning(f"Could not fetch book {book_id}: {e}")
@@ -97,12 +105,14 @@ class BookStackSync:
         self.book_cache[book_id] = res_dict
         return res_dict
 
-    def _get_chapter_name(self, chapter_id: int, client: httpx.Client) -> str:
-        """Fetches chapter title by chapter_id with caching."""
+    def _get_chapter_name(self, chapter_id: int, client: httpx.Client, shared_reads: Optional[dict] = None) -> str:
+        """Fetches chapter title by chapter_id with caching (``shared_reads``: as for books)."""
         if not chapter_id:
             return "General Chapter"
         if not self.require_fresh_parents and chapter_id in self.chapter_cache:
             return self.chapter_cache[chapter_id]
+        if shared_reads is not None and ("chapter", chapter_id) in shared_reads:
+            return shared_reads[("chapter", chapter_id)]
         try:
             url = f"{self.bookstack_url}/api/chapters/{chapter_id}"
             res = client.get(url, headers=self._get_headers())
@@ -110,6 +120,8 @@ class BookStackSync:
                 name = res.json().get("name", f"Chapter #{chapter_id}")
                 if not self.require_fresh_parents:
                     self.chapter_cache[chapter_id] = name
+                if shared_reads is not None:
+                    shared_reads[("chapter", chapter_id)] = name
                 return name
         except Exception as e:
             logger.warning(f"Could not fetch chapter {chapter_id}: {e}")
@@ -119,13 +131,14 @@ class BookStackSync:
 
     def load_page(
         self, page_id: int, timeout: float = 30.0, *, with_images: bool = True, resolve_links: Optional[bool] = None,
+        shared_reads: Optional[dict] = None,
     ) -> Optional[PageDocument]:
         """Read one page. 404 returns None. Credential, HTTP, and network failures raise SyncError.
 
         In policy mode a restricted page also returns None, before any image is fetched or described.
         ``with_images=False`` reads text and parent metadata only (used for live binding checks). Internal links are
         resolved and rewritten (policy mode) only for a page that is being indexed: ``resolve_links`` defaults to
-        ``with_images``.
+        ``with_images``. ``shared_reads``: book and chapter reads shared within one live verification.
         """
         if self.approvals is not None and page_id not in self.approvals.digests:
             return None
@@ -142,13 +155,15 @@ class BookStackSync:
                 page_data = res.json()
 
                 book_id = page_data.get("book_id")
-                book_info = self._get_book_details(book_id, client) if book_id else {"book_name": "General Library", "shelf_name": "General Shelf", "shelf_names": []}
+                book_info = self._get_book_details(book_id, client, shared_reads) if book_id else {"book_name": "General Library", "shelf_name": "General Shelf", "shelf_names": []}
                 page_data["book_name"] = book_info["book_name"]
                 page_data["shelf_name"] = book_info["shelf_name"]
                 page_data["shelf_names"] = book_info.get("shelf_names") or []
 
                 chapter_id = page_data.get("chapter_id")
-                page_data["chapter_name"] = self._get_chapter_name(chapter_id, client) if chapter_id else "General Chapter"
+                page_data["chapter_name"] = (
+                    self._get_chapter_name(chapter_id, client, shared_reads) if chapter_id else "General Chapter"
+                )
 
                 raw_tags = page_data.get("tags", [])
                 tag_parts = []

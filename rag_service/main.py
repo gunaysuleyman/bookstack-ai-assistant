@@ -97,9 +97,9 @@ def _live_catalog():
     return sync_engine.live_catalog(remaining_request_seconds(10.0))
 
 
-def _live_page_metadata(page_id: int, timeout: float = 3.0):
+def _live_page_metadata(page_id: int, timeout: float = 3.0, shared_reads: Optional[dict] = None):
     # Live binding reads text and parents only; it never fetches or describes images.
-    return sync_engine.load_page(page_id, timeout, with_images=False)
+    return sync_engine.load_page(page_id, timeout, with_images=False, shared_reads=shared_reads)
 
 
 def _adaptive_llm(system_instruction: str, user_prompt: str, purpose: str, **kwargs):

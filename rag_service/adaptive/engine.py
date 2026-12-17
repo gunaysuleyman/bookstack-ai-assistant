@@ -16,7 +16,9 @@ from adaptive.provider import (
     BudgetExhausted, CallBudget, FunctionCall, IncompleteResponse, bind_budget, function_response_content,
     remaining_model_calls,
 )
-from adaptive.request_limits import RequestDeadlineExceeded, bind_vector_search_budget, remaining_request_seconds
+from adaptive.request_limits import (
+    RequestDeadlineExceeded, bind_vector_search_budget, outside_vector_search, remaining_request_seconds,
+)
 from adaptive.revision_approval import RevisionApprovals, has_restricted_marker
 from adaptive.router import fold, route_query
 from adaptive.store import StateStore
@@ -348,7 +350,10 @@ class AdaptiveEngine:
         if page_id in live_cache:
             return live_cache[page_id]
         try:
-            page = self.page_loader(page_id, remaining_request_seconds(3.0))
+            # A live check is guard work, not vector search: it is charged to the request deadline. Books and
+            # chapters are read once per verification (the binding drops this cache before every re-check).
+            with outside_vector_search():
+                page = self.page_loader(page_id, remaining_request_seconds(3.0), shared_reads=live_cache)
         except RequestDeadlineExceeded:
             raise
         except Exception as exc:
@@ -409,7 +414,8 @@ class AdaptiveEngine:
             return None
         if "catalog" not in binding.cache:
             try:
-                live = self.catalog_loader() if self.catalog_loader is not None else None
+                with outside_vector_search():
+                    live = self.catalog_loader() if self.catalog_loader is not None else None
             except RequestDeadlineExceeded:
                 raise
             except Exception as exc:
