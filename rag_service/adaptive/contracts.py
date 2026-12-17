@@ -109,6 +109,8 @@ class PageDocument(BaseModel):
     url: str = ""
     updated_at: str = ""
     generation: int = 0
+    # BookStack pages that uploaded the images described in this page (policy mode vision origin check).
+    image_origin_page_ids: List[int] = Field(default_factory=list)
 
     def shelf_label(self) -> str:
         names = [name for name in self.shelf_names if name]

@@ -1,26 +1,24 @@
 import hashlib
-import html
 import json
 import os
 import re
-import unicodedata
 from dataclasses import replace
 from pathlib import Path
+from typing import Optional
 
 from adaptive.config import Settings
 from adaptive.contracts import PageDocument
-
-
-_RESTRICTED = re.compile(r"(?<!\d)2029(?!\d)|(?<![a-z])fr[\s_-]*zz(?![a-z])", re.IGNORECASE)
+from adaptive.egress_policy import MARKER as _RESTRICTED, has_marker
 
 
 def has_restricted_marker(text: str) -> bool:
-    return bool(_RESTRICTED.search(unicodedata.normalize("NFKC", html.unescape(text))))
+    return has_marker(text)
 
 
 def approval_digest(page: PageDocument) -> str:
+    # image_origin_page_ids belongs to policy mode; excluding it keeps existing manifests valid.
     serialized = json.dumps(
-        page.model_dump(exclude={"generation"}), sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+        page.model_dump(exclude={"generation", "image_origin_page_ids"}), sort_keys=True, ensure_ascii=False, separators=(",", ":"),
     )
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
@@ -47,8 +45,8 @@ class RevisionApprovals:
         )
 
 
-def configure_approvals(settings: Settings) -> tuple[Settings, RevisionApprovals | None]:
-    path = os.getenv("RAG_APPROVED_REVISIONS_FILE", "").strip()
+def configure_approvals(settings: Settings, path: Optional[str] = None) -> tuple[Settings, RevisionApprovals | None]:
+    path = (os.getenv("RAG_APPROVED_REVISIONS_FILE", "") if path is None else path).strip()
     if not path:
         return settings, None
     if settings.mode != "on":
