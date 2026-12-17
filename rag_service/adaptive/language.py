@@ -93,20 +93,59 @@ TEXTS = {
     "clarify": {
         "en": "Could you tell me a little more about what you are looking for?",
         "tr": "Ne aradığınızı biraz daha açabilir misiniz?",
+        "de": "Können Sie mir etwas genauer sagen, wonach Sie suchen?",
+        "fr": "Pouvez-vous m'en dire un peu plus sur ce que vous cherchez ?",
+        "es": "¿Podría contarme un poco más sobre lo que busca?",
+        "it": "Puoi dirmi qualcosa di più su ciò che stai cercando?",
     },
     "unavailable": {
         "en": "The AI assistant is temporarily unavailable. Please try again in a moment.",
         "tr": "Yapay zekâ asistanı şu anda yanıt veremiyor. Lütfen birazdan tekrar deneyin.",
+        "de": "Der KI-Assistent ist vorübergehend nicht verfügbar. Bitte versuchen Sie es gleich noch einmal.",
+        "fr": "L'assistant IA est temporairement indisponible. Veuillez réessayer dans un instant.",
+        "es": "El asistente de IA no está disponible en este momento. Inténtelo de nuevo en unos instantes.",
+        "it": "L'assistente IA non è momentaneamente disponibile. Riprova tra poco.",
     },
     "missing": {
         "en": "I could not find enough documentation you can access for this question.",
         "tr": "Bu soru için erişebildiğiniz belgelerde yeterli bilgi bulamadım.",
+        "de": "Ich habe in der Dokumentation, auf die Sie Zugriff haben, nicht genug zu dieser Frage gefunden.",
+        "fr": "Je n'ai pas trouvé assez d'informations sur cette question dans la documentation à laquelle vous avez accès.",
+        "es": "No encontré suficiente información sobre esta pregunta en la documentación a la que tiene acceso.",
+        "it": "Non ho trovato abbastanza informazioni su questa domanda nella documentazione a cui hai accesso.",
     },
     "search_unavailable": {
         "en": "I couldn't complete the search right now. Please try again.",
         "tr": "Aramayı şu anda tamamlayamadım. Lütfen tekrar deneyin.",
+        "de": "Ich konnte die Suche gerade nicht abschließen. Bitte versuchen Sie es noch einmal.",
+        "fr": "Je n'ai pas pu terminer la recherche pour le moment. Veuillez réessayer.",
+        "es": "No pude completar la búsqueda en este momento. Inténtelo de nuevo.",
+        "it": "Non sono riuscito a completare la ricerca in questo momento. Riprova.",
     },
 }
+
+# Fixed fallback texts also exist in the greeting languages. Function words and letters pick one of them; with no
+# clear signal the text is English. Model answers are unaffected: they follow the user's language by instruction.
+_FALLBACK_WORDS = {
+    "de": frozenset("""
+        der die das den dem des und ist nicht ich wie wo was wer warum wann welche welcher welches ein eine einen
+        finde finden kann können mein meine meinen für über bitte sie wir mit von zu zum zur auch oder gibt es
+        habe hat sind wird werden mich mir dieser diese
+    """.split()),
+    "fr": frozenset("""
+        le les du je tu il elle pas est et une où comment pourquoi quel quelle quels quelles pour avec dans sur mon
+        ma mes vous nous ce cette qui que trouve trouver puis peux est-ce au aux
+    """.split()),
+    "es": frozenset("""
+        el los las del que por es y una dónde donde cómo qué cuál cuáles para con en mi mis usted está están puedo
+        puede encuentro hay mi sobre esta este
+    """.split()),
+    "it": frozenset("""
+        il lo gli della delle dello del che per sono è e una dove dov come perché quale quali con nel nella mio mia
+        si non posso trovo trovare questo questa sul sulla
+    """.split()),
+}
+_FALLBACK_LETTERS = {"de": re.compile(r"[äöüßÄÖÜ]"), "es": re.compile(r"[ñ¿¡Ñ]"), "fr": re.compile(r"[çœÇ]|\boù\b")}
 
 
 def _plain(word: str) -> str:
@@ -133,9 +172,27 @@ def detect_language(text: str) -> str:
     return "tr" if turkish > other else "en"
 
 
+def fallback_language(text: str) -> str:
+    """Language of a fixed fallback text: tr, de, fr, es, it, or en when no other language is clear."""
+    if detect_language(text) == "tr":
+        return "tr"
+    words = [word.casefold() for word in _WORD.findall(text or "")]
+    english = sum(1 for word in words if word in _ENGLISH_WORDS)
+    scores = {
+        language: sum(1 for word in words if word in vocabulary)
+        + (2 if _FALLBACK_LETTERS.get(language) and _FALLBACK_LETTERS[language].search(text or "") else 0)
+        for language, vocabulary in _FALLBACK_WORDS.items()
+    }
+    best = max(scores, key=lambda language: scores[language])
+    ranked = sorted(scores.values(), reverse=True)
+    if ranked[0] >= 2 and ranked[0] > english and ranked[0] > ranked[1]:
+        return best
+    return "en"
+
+
 def fixed_text(key: str, user_text: str) -> str:
     texts = TEXTS[key]
-    return texts.get(detect_language(user_text), texts["en"])
+    return texts.get(fallback_language(user_text), texts["en"])
 
 
 # Whole-message greetings and thanks, compared without accents, case or punctuation.
