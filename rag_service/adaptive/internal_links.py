@@ -289,7 +289,10 @@ class LinkRewriter:
             if self.keeps_text(anchor.get("href", "") or ""):
                 anchor.unwrap()
             else:
-                anchor.replace_with(f" {REMOVED} ")
+                # The link text goes; an image inside it stays (BookStack links an inserted image to its own file).
+                # Its origin is verified on its own before the image or its alt text is used.
+                images = [image.extract() for image in anchor.find_all("img")]
+                anchor.replace_with(f" {REMOVED} ", *images)
         for image in soup.find_all("img"):
             for attribute in ("alt", "title"):
                 if image.get(attribute):
