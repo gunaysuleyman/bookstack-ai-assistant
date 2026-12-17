@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "comment": "Content in these BookStack books, chapters or pages never reaches an external provider. Production: book 20 is PISA 2029.",
+  "deny": {
+    "book_ids": [20],
+    "chapter_ids": [21, 27],
+    "page_ids": []
+  }
+}

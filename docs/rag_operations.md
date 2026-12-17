@@ -26,6 +26,33 @@ Webhook URL örneği:
 
 `http://rag_service:8000/api/webhook?token=WEBHOOK_SECRET`
 
+### Dış gönderim politikası (`RAG_EGRESS_POLICY_FILE`)
+
+Dış sağlayıcı (OpenAI veya Gemini anahtarı ya da sağlayıcı embedding modeli) yapılandırılmışsa servis yalnız iki korumalı moddan biriyle başlar: egress politikası veya eski sürüm onayı. İkisi birlikte ya da hiçbiri ayarlıysa servis ve `adaptive.cli` başlatılmaz.
+
+Politika dosyası konteynerde okunabilir bir JSON dosyasıdır (örnek: `rag_service/deploy/egress-policy.example.json`):
+
+```json
+{"version": 1, "deny": {"book_ids": [20], "chapter_ids": [21, 27], "page_ids": []}}
+```
+
+Bir sayfa şu durumlarda kısıtlıdır ve hiçbir dış sağlayıcıya (LLM, embedding, görsel) gitmez: sayfa, bölüm veya kitap kimliği listede; kitabı çözülemiyor; ad, kitap adı, bölüm adı, raf adları, etiketler, metin veya görsel açıklamaları `2029`, `PISA 2029` ya da `FR-ZZ` işaretini taşıyor. Kısıtlı sayfa indekslenmez; tüm parça, vektör, katalog ve görsel açıklama kayıtları silinir.
+
+Politika modunun davranışı:
+
+- `ADAPTIVE_RAG=1` ve `ADAPTIVE_INDEXING=1` gerekir. `off`/`shadow` eski sorgu yolları, `/api/sources` ve eski koleksiyona yazma kapalıdır.
+- Durum dizini `<RAG_DATA_DIR>/egress-policy-v1`, koleksiyon `<ADAPTIVE_COLLECTION>_egress_v1` olur; eski indeks yeniden kullanılmaz. İlk açılışta tam `verify_all` uzlaştırması kuyruğa yazılır. Her açılışta yarım revizyonlar politikaya göre kurtarılır ve saklı sayfalar politikaya göre süpürülür.
+- Embedding modeli `EMBEDDING_MODEL_ID` neyse odur. Araçlar açıktır. Geçmişten yalnız kullanıcı mesajları (işaret içermeyenler) modele gider; asistan mesajları gönderilmez.
+- Her dış istek gövdesi tek bir denetim noktasından (`adaptive/egress_policy.authorize_outbound`) geçer: her deneme, yeniden deneme ve yedek model dahil. İstek içerdiği sayfa kimliklerini bildirir; kimlik kısıtlıysa, bu istek için canlı BookStack verisiyle bağlanmamışsa ya da gövdede bildirilmemiş bir sayfa kimliği/parça kimliği varsa istek gönderilmez. Gövdenin tamamı işaret için taranır. Sorgu embedding’i yalnız işaret taramasından geçer.
+- Canlı bağlama: belge içeriği ilk kez modele gitmeden önce her sayfa BookStack’ten yeniden okunur (yalnız metin ve üst bilgiler) ve `book_id`, `chapter_id`, `updated_at` saklı revizyonla aynı olmalı, canlı sayfa ve görsellerinin sahibi olan sayfalar politikadan geçmelidir. Uyuşmayan sayfa çıkarılır. Okuma hatası nedeniyle hiçbir kaynak kalmazsa veya sağlayıcı hata verirse (403, zaman aşımı) yanıt HTTP 503 olur.
+- Görseller açık kalabilir (`ADAPTIVE_VISUAL_INDEX=1`). Görselin kaynağı doğrulanmadan bayt veya alt metin gönderilmez: `data:` görsel içinde bulunduğu sayfaya aittir; BookStack yüklemesi `/api/image-gallery` ile `uploaded_to` sayfasına çözülür ve hem bu sayfa hem içeren sayfa politikadan geçmelidir; dış adres yalnız `IMAGE_ALLOW_EXTERNAL=1` ve `IMAGE_TRUSTED_HOSTS` birlikte izin verirse kullanılır; çözülemeyen kaynak engellenir. İşaret içeren açıklama saklanmaz. Yükleyen sayfa kısıtlanınca o görselin açıklamaları silinir ve görseli gösteren sayfalar yeniden indekslenir.
+- Katalog sayıları ve listeleri yönetici dahil herkes için yalnız politikadan geçen sayfaları sayar.
+- Webhook olayları: `page_create`, `page_update`, `page_move`, `page_restore`, `page_delete`, `book_update`, `book_sort`, `book_delete`, `chapter_create`, `chapter_update`, `chapter_move`, `chapter_delete`, `bookshelf_update`. Kitap/bölüm olaylarında indeksteki sayfalar hemen gizlenir ve BookStack’teki güncel içerik listesiyle birlikte tek tek yeniden değerlendirilir. Raf olayı tam uzlaştırma başlatır. `rag_service/deploy/register-page-webhook.php` politika modunda bu olayları kaydeder.
+
+`/ready` çıktısındaki `egress_policy` alanı modu, reddedilen kimlik sayılarını, görsel durumunu ve `restricted_indexed_pages` değerini gösterir; bu değer 0 değilse `checks.egress_policy` yanlış olur ve `/ready` 503 döner. `python -m adaptive.cli audit` aynı sayıyı raporlar, `recover` saklı kısıtlı sayfaları mezar taşına çevirir.
+
+Kalan risk: Kitap 20’yi görebilen bir kullanıcı işaretsiz PISA 2029 metnini sohbete yapıştırabilir; soru ve kullanıcı geçmişindeki işaret taraması bunu azaltır ama tamamen engelleyemez. Görselin piksel içeriği gönderimden önce taranamaz; koruma kaynak doğrulamasıdır.
+
 ### Dış gönderim için sürüm onayı
 
 `RAG_APPROVED_REVISIONS_FILE` ayarı, konteynerin içinde okunabilir bir JSON dosyasını gösterir. Dosya pozitif BookStack sayfa kimliklerini tam revizyon özetlerine eşler. Örneğin `{"42":"<64 karakterlik SHA-256>" }`. Boş bir eşleme hiçbir sayfayı onaylamaz. Adayları otomatik olarak dosyaya eklemeyin.

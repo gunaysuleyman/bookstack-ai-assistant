@@ -670,7 +670,7 @@ def _webhook_authorized(presented: Optional[str]) -> bool:
 
 
 _PAGE_EVENTS = {"page_create", "page_update", "page_move", "page_restore", "page_delete"}
-_CONTAINER_EVENTS = {"book_update", "book_delete", "chapter_create", "chapter_update", "chapter_move", "chapter_delete"}
+_CONTAINER_EVENTS = {"book_update", "book_sort", "book_delete", "chapter_create", "chapter_update", "chapter_move", "chapter_delete"}
 
 
 @app.post("/api/webhook")
@@ -713,12 +713,6 @@ async def handle_webhook(request: Request, x_webhook_token: Optional[str] = Head
         return {"status": "accepted", "job_id": job_id}
     if event == "book_update" and page_id:
         job_id = state_store.enqueue(int(page_id), "book_refresh", {"book_id": int(page_id)})
-        return {"status": "accepted", "job_id": job_id}
-    if event in {"chapter_update", "chapter_move"} and page_id and adaptive_indexer is not None:
-        known = state_store.container_page_ids(chapter_id=page_id)
-        for known_id in known:
-            state_store.enqueue(known_id, "page_upsert", {"page_id": known_id})
-        job_id = state_store.enqueue(int(page_id), "chapter_refresh", {"chapter_id": int(page_id)})
         return {"status": "accepted", "job_id": job_id}
     if event == "bookshelf_update":
         return {"status": "ignored", "reason": "Shelf membership is applied on book_update or full reconciliation"}

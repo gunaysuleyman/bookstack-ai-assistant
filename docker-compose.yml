@@ -78,6 +78,9 @@ services:
       - MAX_MODEL_CALLS=${MAX_MODEL_CALLS:-5}
       - RAG_STATE_DIR=${RAG_DATA_DIR:-/app/chroma_db}
       - RAG_APPROVED_REVISIONS_FILE=${RAG_APPROVED_REVISIONS_FILE:-}
+      # Egress policy (JSON deny list). Mutually exclusive with RAG_APPROVED_REVISIONS_FILE; one of them is
+      # required whenever an AI provider key or a provider embedding model is configured.
+      - RAG_EGRESS_POLICY_FILE=${RAG_EGRESS_POLICY_FILE:-}
       - AI_PROVIDER=${AI_PROVIDER:-gemini}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.8-flash}

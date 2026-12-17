@@ -35,6 +35,26 @@ can validate identity, access, revision, and budgets; it cannot prove that a
 passage semantically entails every sentence of a generated answer. Answer
 quality therefore needs a real-document evaluation before wider rollout.
 
+## Egress policy boundary
+
+With `RAG_EGRESS_POLICY_FILE` set, evidence selection runs inside an egress
+boundary (`adaptive/egress_policy.py`):
+
+1. A page is restricted if its page, chapter or book id is denied, its book
+   cannot be resolved, or any of its texts (including image descriptions)
+   carries a restricted marker. Restricted pages are never indexed.
+2. Before tool output, judge candidates, the open page or composed evidence
+   reach a model, each page is bound for the request: the stored revision and
+   live BookStack metadata (book, chapter, `updated_at`, image owner pages)
+   must agree and pass the policy. Unbound pages are removed from payloads.
+3. Every outbound provider request declares the page ids it contains. The
+   guard refuses the request, without sending it, if a declared page is not
+   bound, if the body references an undeclared page or chunk id, if a
+   document purpose declares no pages, or if any text carries a marker.
+4. Conversation history sent to a model contains user turns only. The client's
+   page title is ignored; titles and URLs come from the index.
+5. A provider failure ends the request with HTTP 503, never an empty answer.
+
 ## Automated regression gate
 
 Run `python -m pytest -q` from `rag_service`. Tests must include:
