@@ -7,6 +7,25 @@ from adaptive.tokenizer import estimate_tokens, truncate_to_tokens
 
 
 _HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
+# PageDocument defaults for a page without a known book or chapter: not worth embedding.
+_PLACEHOLDER_NAMES = frozenset({"general library", "general chapter", ""})
+
+
+def breadcrumb(page: PageDocument) -> str:
+    """'Page title | Book > Chapter' for the embedded text only; displayed and judged text stay unchanged.
+
+    The breadcrumb names the same page the chunk belongs to, so it reaches the embedding provider under that
+    page's id and passes the egress guard with it (the policy also checks these names for restricted markers).
+    """
+    title = " ".join((page.name or "").split())
+    trail = [
+        " ".join(name.split())
+        for name in (page.book_name, page.chapter_name)
+        if (name or "").strip().casefold() not in _PLACEHOLDER_NAMES
+    ]
+    if not trail:
+        return title
+    return f"{title} | {' > '.join(trail)}" if title else " > ".join(trail)
 
 
 @dataclass
@@ -46,13 +65,14 @@ def chunk_document(
         sections.extend((f"Image {image.ordinal}: {image.label}", image.description) for image in page.visuals)
     parents: List[ParentSection] = []
     children: List[ChildChunk] = []
+    trail = breadcrumb(page)
     for index, (heading, body) in enumerate(sections):
         parent_id = f"p{page.page_id}s{index}"
         parent_text = f"# {heading}\n\n{body}".strip() if heading else body.strip()
         parents.append(ParentSection(parent_id, page.page_id, heading, parent_text, index))
         pieces = _pieces(body, child_tokens)
         for offset, piece in enumerate(pieces):
-            embed = _embed_text(heading, piece, embed_max_tokens)
+            embed = _embed_text(heading, piece, embed_max_tokens, trail)
             children.append(
                 ChildChunk(
                     chunk_id=f"p{page.page_id}s{index}c{offset}",
@@ -213,11 +233,18 @@ def _split_oversized_plain(block: str, child_tokens: int) -> List[str]:
     return pieces
 
 
-def _embed_text(heading: str, piece: str, embed_max_tokens: int) -> str:
+def _embed_text(heading: str, piece: str, embed_max_tokens: int, trail: str = "") -> str:
+    # A short breadcrumb lets a question match a page by its title, book or chapter when the chunk body does not
+    # repeat those words (e.g. a contact list under the title "WHO TO CONTACT").
+    trail_budget = min(32, max(0, embed_max_tokens // 4))
+    short_trail = truncate_to_tokens(trail, trail_budget) if trail and trail_budget else ""
+    if heading and trail and heading.strip().casefold() == (trail.split(" | ")[0]).strip().casefold():
+        heading = ""
     heading_budget = min(24, max(0, embed_max_tokens // 5))
     short_heading = truncate_to_tokens(heading, heading_budget) if heading else ""
-    if short_heading and estimate_tokens(short_heading) < embed_max_tokens / 2:
-        body_budget = max(1, embed_max_tokens - estimate_tokens(short_heading) - 1)
+    prefix = "\n".join(part for part in (short_trail, short_heading) if part)
+    if prefix and estimate_tokens(prefix) < embed_max_tokens / 2:
+        body_budget = max(1, embed_max_tokens - estimate_tokens(prefix) - 1)
         body = truncate_to_tokens(piece, body_budget)
-        return f"{short_heading}\n{body}".strip()
+        return f"{prefix}\n{body}".strip()
     return truncate_to_tokens(piece, embed_max_tokens)

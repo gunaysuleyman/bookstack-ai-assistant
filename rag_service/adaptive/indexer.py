@@ -74,7 +74,10 @@ class Indexer:
             searchable = page.model_dump_json(include={"text_markdown", "visuals"})
         else:
             searchable = page.markdown
-        body_hash = content_hash(searchable)
+        # The embedded text starts with the page/book/chapter breadcrumb. A renamed page is re-embedded (its title
+        # is the strongest match signal), while a move or a book/chapter rename stays a metadata-only update: the
+        # hierarchy search channel reads current names, and the vectors catch up at the next content change.
+        body_hash = content_hash(f"{page.name}\n{searchable}")
         meta_hash = metadata_hash(page)
         unchanged = (
             state

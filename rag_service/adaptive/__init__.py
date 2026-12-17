@@ -1,4 +1,5 @@
 """Adaptive RAG path. Inactive unless ADAPTIVE_RAG is enabled."""
 
-SCHEMA_VERSION = "pc-v2"
-INDEX_VERSION = "adaptive-1"
+# pc-v3: embedded text carries a page/book/chapter breadcrumb (chunking.breadcrumb); requires a re-embed.
+SCHEMA_VERSION = "pc-v3"
+INDEX_VERSION = "adaptive-2"
