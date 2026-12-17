@@ -273,6 +273,11 @@ class StateStore:
                 cost_usd REAL,
                 evidence_json TEXT
             );
+            CREATE TABLE IF NOT EXISTS service_flags (
+                name TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at REAL NOT NULL
+            );
             """
         )
         columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(assistant_turns)").fetchall()}
@@ -522,6 +527,17 @@ class StateStore:
             (now, now, job_id),
         )
         return updated.rowcount == 1
+
+    def set_flag(self, name: str, value: str) -> None:
+        with self.transaction():
+            self.conn.execute(
+                "INSERT OR REPLACE INTO service_flags(name, value, updated_at) VALUES (?, ?, ?)",
+                (name, str(value), time.time()),
+            )
+
+    def get_flag(self, name: str) -> Optional[str]:
+        row = self.conn.execute("SELECT value FROM service_flags WHERE name = ?", (name,)).fetchone()
+        return str(row["value"]) if row else None
 
     def job_counts(self) -> Dict[str, int]:
         rows = self.conn.execute("SELECT status, COUNT(*) AS n FROM sync_jobs GROUP BY status").fetchall()

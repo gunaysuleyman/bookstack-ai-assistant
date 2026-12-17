@@ -24,7 +24,7 @@ from adaptive.hybrid import VectorSearchUnavailable
 from adaptive.language import fixed_text
 from adaptive.indexer import Indexer
 from adaptive.jobs import apply_page_job
-from adaptive.policy_cleanup import cleanup_unpublished, image_origin_pages
+from adaptive.policy_cleanup import cleanup_unpublished, image_origin_pages, requeue_stale_dependents
 from adaptive.request_limits import (
     RequestDeadlineExceeded, SearchAdmission, SearchQueueFull, bind_request_deadline, remaining_request_seconds,
 )
@@ -335,19 +335,26 @@ def _handle_policy_job(job) -> None:
     elif job.event == "full_reconcile":
         sync_engine.reconcile(state_store, adaptive_indexer)
         _enforce_policy_with_cleanup()
+        # /ready waits for this: before the first complete reconcile the policy index is partial.
+        state_store.set_flag(POLICY_RECONCILE_FLAG, str(time.time()))
     elif job.event in {"book_refresh", "chapter_refresh"}:
         _refresh_policy_container(job.payload)
+
+
+POLICY_RECONCILE_FLAG = "policy_full_reconcile_completed"
 
 
 def _enforce_policy_with_cleanup() -> None:
     removed = adaptive_indexer.enforce_policy()
     processor = sync_engine.image_processor
     cleanup_unpublished(state_store, processor, [*removed, *image_origin_pages(processor)])
+    requeue_stale_dependents(state_store)
 
 
 def _after_policy_page_job(page_id: int) -> None:
     """When a page leaves the index, its image descriptions go too and pages showing its images are redone."""
     cleanup_unpublished(state_store, sync_engine.image_processor, [page_id])
+    requeue_stale_dependents(state_store)
 
 
 def _refresh_policy_container(payload: dict) -> None:
@@ -408,6 +415,7 @@ def ready():
     info["worker"] = worker_alive
     info["checks"] = {
         "egress_policy": info["egress_policy"].get("restricted_indexed_pages", 0) == 0,
+        "egress_reconcile": info["egress_policy"].get("reconcile_completed", True),
         "worker": not worker_required or worker_alive,
         "webhook_configured": webhook_ready,
         "service_secret_configured": service_secret_ready,
@@ -428,6 +436,10 @@ def _egress_report() -> dict:
         )
     except Exception:
         report["restricted_indexed_pages"] = -1
+    try:
+        report["reconcile_completed"] = state_store.get_flag(POLICY_RECONCILE_FLAG) is not None
+    except Exception:
+        report["reconcile_completed"] = False
     return report
 
 

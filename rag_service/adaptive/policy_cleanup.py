@@ -7,6 +7,7 @@ import json
 import logging
 from typing import Iterable, List
 
+from adaptive.contracts import PageDocument
 from adaptive.store import StateStore
 
 logger = logging.getLogger("PolicyCleanup")
@@ -44,3 +45,45 @@ def cleanup_unpublished(store: StateStore, processor, page_ids: Iterable[int]) -
             logger.info("Purged image descriptions from page %s; requeued %s pages", page_id, len(dependents))
         cleaned.append(page_id)
     return cleaned
+
+
+def requeue_stale_dependents(store: StateStore) -> List[int]:
+    """Queue pages whose image origins or link targets no longer match the published pages they refer to.
+
+    A page stores where each image owner and link target lived, and its revision, when it was indexed. When one of
+    them moves, changes or leaves the index, the referring page is re-indexed so its stored text is rebuilt (image
+    descriptions re-checked, link text removed when the target became restricted). Live binding holds the page
+    back from answers until then.
+    """
+    rows = store.conn.execute(
+        """
+        SELECT p.page_id, r.page_json FROM page_state p
+        JOIN revisions r ON r.revision_id = p.active_revision AND r.page_id = p.page_id
+        WHERE p.status = 'published'
+        """
+    ).fetchall()
+    current = {}
+    referring = []
+    for row in rows:
+        try:
+            page = PageDocument.model_validate_json(row["page_json"])
+        except ValueError:
+            continue
+        current[page.page_id] = page
+        if page.image_origins or page.linked_pages:
+            referring.append(page)
+    queued = []
+    for page in referring:
+        for ref in [*page.image_origins, *page.linked_pages]:
+            if ref.page_id == page.page_id:
+                continue
+            target = current.get(ref.page_id)
+            if target is None or (target.book_id, target.chapter_id, target.updated_at) != (
+                ref.book_id, ref.chapter_id, ref.updated_at,
+            ):
+                store.enqueue(page.page_id, "page_upsert", {"page_id": page.page_id})
+                queued.append(page.page_id)
+                break
+    if queued:
+        logger.info("Requeued %s pages whose image owners or link targets changed", len(queued))
+    return queued
