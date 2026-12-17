@@ -123,7 +123,7 @@ class BookStackSync:
             page_data["url"] = f"{self.external_url}/link/{page_id}"
             html_content = page_data.get("html", "")
             image_descriptions = {}
-            if self.approvals is not None and any(
+            if self.image_processor is None and any(
                 has_restricted_marker(str(page_data.get(field) or ""))
                 for field in ("name", "markdown", "html", "book_name", "chapter_name", "shelf_names", "tags_str")
             ):

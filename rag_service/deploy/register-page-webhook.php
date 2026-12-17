@@ -12,8 +12,9 @@ if ($secret === '') {
 $context = stream_context_create(['http' => ['timeout' => 3, 'follow_location' => 0]]);
 $body = @file_get_contents($base . '/ready', false, $context);
 $ready = is_string($body) ? json_decode($body, true) : [];
-if (empty($ready['ready']) || empty($ready['revision_approval_required']) || empty($ready['approved_active_pages'])) {
-    throw new RuntimeException('The RAG service must be ready with an approved active revision before enabling webhooks');
+if (empty($ready['ready']) || empty($ready['revision_approval_required']) || empty($ready['approved_active_pages'])
+    || empty($ready['adaptive_indexing']) || empty($ready['worker'])) {
+    throw new RuntimeException('The RAG worker must be ready with adaptive indexing and an approved active revision');
 }
 
 $endpoint = $base . '/api/webhook?token=' . rawurlencode($secret);

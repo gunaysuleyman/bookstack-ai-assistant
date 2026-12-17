@@ -14,7 +14,7 @@ def main():
         parser.error("Expected a positive BookStack page ID")
     page = BookStackSync(None, text_only=True).load_page(args.page_id)
     if page is None:
-        raise SystemExit("BookStack page not found")
+        raise SystemExit("BookStack page missing or contains a restricted marker")
     result = {"page_id": page.page_id, "updated_at": page.updated_at}
     if args.show_text:
         result["revision"] = page.model_dump(exclude={"generation"})
