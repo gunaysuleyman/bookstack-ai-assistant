@@ -230,6 +230,7 @@ def complete_llm(
                     purpose=purpose,
                     egress_page_ids=egress_page_ids,
                     egress_kind=egress_kind,
+                    egress_attempt=attempts - 1,
                 )
                 usage = LLMUsage(
                     provider=provider,
@@ -302,6 +303,7 @@ def _call_once(
     purpose: str = "",
     egress_page_ids: Optional[Sequence[int]] = None,
     egress_kind: str = "llm",
+    egress_attempt: int = 0,
 ) -> Dict[str, Any]:
     if provider == "openai":
         payload = _responses_payload(
@@ -315,7 +317,7 @@ def _call_once(
             reasoning_effort=reasoning_effort,
         )
         # The single egress choke point: every attempt, retry and fallback model is checked before sending.
-        authorize_outbound(egress_kind, purpose, payload, egress_page_ids)
+        authorize_outbound(egress_kind, purpose, payload, egress_page_ids, attempt=egress_attempt)
         with httpx.Client(timeout=timeout_s, transport=transport) as client:
             response = client.post(
                 "https://api.openai.com/v1/responses",
@@ -334,7 +336,7 @@ def _call_once(
         payload["tools"] = tools
     if tool_config:
         payload["toolConfig"] = tool_config
-    authorize_outbound(egress_kind, purpose, payload, egress_page_ids)
+    authorize_outbound(egress_kind, purpose, payload, egress_page_ids, attempt=egress_attempt)
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
     with httpx.Client(timeout=timeout_s, transport=transport) as client:
         response = client.post(

@@ -200,9 +200,10 @@ class ImageProcessor:
         }
 
         last_err = None
-        for model_name in models_to_try:
+        for attempt, model_name in enumerate(models_to_try):
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
-            authorize_outbound("vision", "image_indexing", payload, page_ids)
+            # A fallback model is a new attempt: the page and image owner are re-verified live first.
+            authorize_outbound("vision", "image_indexing", payload, page_ids, attempt=attempt)
             try:
                 with httpx.Client(timeout=60.0) as client:
                     res = client.post(url, headers={"x-goog-api-key": self.gemini_key}, json=payload)

@@ -100,6 +100,8 @@ class ImageOrigin(BaseModel):
     page_id: int
     book_id: int = 0
     chapter_id: int = 0
+    # The uploader (or link target) page's revision when this page was indexed; live binding requires it unchanged.
+    updated_at: str = ""
 
 
 class PageDocument(BaseModel):
@@ -119,6 +121,8 @@ class PageDocument(BaseModel):
     generation: int = 0
     # Pages that uploaded the images described in this page, with their book and chapter (policy mode).
     image_origins: List[ImageOrigin] = Field(default_factory=list)
+    # Allowed BookStack pages this page links to; the link text stays only while they stay allowed.
+    linked_pages: List[ImageOrigin] = Field(default_factory=list)
 
     def shelf_label(self) -> str:
         names = [name for name in self.shelf_names if name]

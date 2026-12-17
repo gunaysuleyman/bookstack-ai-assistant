@@ -268,7 +268,7 @@ class AdaptiveEngine:
         with bind_budget(budget), bind_vector_search_budget(deadline_s), reads:
             if self.policy is None:
                 return self._answer_bound(query, scope, current_page, history, diagnostics, budget)
-            binding = EgressBinding(admit=self._bind_live_page)
+            binding = self.request_binding(scope)
             with bind_egress(binding):
                 result = self._answer_bound(
                     query, scope, current_page, history, diagnostics, budget, client_page=client_page,
@@ -288,6 +288,15 @@ class AdaptiveEngine:
 
     # Egress policy mode -------------------------------------------------
 
+    def request_binding(self, scope: Optional[AuthorizationScope] = None) -> EgressBinding:
+        """The egress binding of one request: live admission, live re-checks on retries, the user's scope."""
+        binding = EgressBinding(
+            admit=self._bind_live_page, recheck=self._recheck_live_page, recheck_catalog=self._recheck_catalog,
+        )
+        if scope is not None:
+            binding.cache["scope"] = scope
+        return binding
+
     def _bind_live_page(self, page_id: int) -> Optional[PageDocument]:
         """Bind a page to its current, policy-allowed revision: stored snapshot and live BookStack must agree."""
         snapshot = self.store.published_snapshots([page_id]).get(page_id)
@@ -302,26 +311,60 @@ class AdaptiveEngine:
         if (live.book_id, live.chapter_id, live.updated_at) != (stored.book_id, stored.chapter_id, stored.updated_at):
             logger.info("Page %s changed in BookStack since indexing; excluded until reindexed", page_id)
             return None
+        binding = current_binding()
+        scope = binding.cache.get("scope") if binding is not None else None
         for origin in stored.image_origins:
             if origin.page_id == page_id:
                 continue
+            if scope is not None and not scope.allows(origin.page_id):
+                # Text derived from an image is only used for users who may see the page it was uploaded to.
+                return None
             owner = self._live_page(origin.page_id)
-            if owner is None or not self.policy.allows(owner):
+            if owner is None or not self.policy.allows(owner) or owner.updated_at != origin.updated_at:
+                return None
+        for target in stored.linked_pages:
+            if target.page_id == page_id:
+                continue
+            linked = self._live_page(target.page_id)
+            if linked is None or not self.policy.allows(linked):
                 return None
         return live
 
+    def _recheck_live_page(self, page_id: int) -> Optional[PageDocument]:
+        """Re-verification before a retry or fallback attempt: live reads, nothing from this request's cache."""
+        binding = current_binding()
+        if binding is not None:
+            binding.cache.pop("live", None)
+        return self._bind_live_page(page_id)
+
+    def _recheck_catalog(self, page_ids: List[int]) -> List[int]:
+        binding = current_binding()
+        if binding is None:
+            return []
+        binding.cache.pop("catalog", None)
+        binding.cache.pop("live", None)
+        try:
+            return self._policy_catalog_ids(list(page_ids))
+        except ValueError:
+            return []
+
     def _live_page(self, page_id: int) -> Optional[PageDocument]:
+        binding = current_binding()
+        live_cache = binding.cache.setdefault("live", {}) if binding is not None else {}
+        if page_id in live_cache:
+            return live_cache[page_id]
         try:
             page = self.page_loader(page_id, remaining_request_seconds(3.0))
         except RequestDeadlineExceeded:
             raise
         except Exception as exc:
             logger.warning("Could not verify BookStack page %s: %s", page_id, type(exc).__name__)
-            binding = current_binding()
             if binding is not None:
                 binding.verification_failed = True
             return None
-        return page if page is not None and page.page_id == page_id else None
+        page = page if page is not None and page.page_id == page_id else None
+        live_cache[page_id] = page
+        return page
 
     def _admit_ids(self, page_ids) -> set:
         binding = current_binding()

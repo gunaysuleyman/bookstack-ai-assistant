@@ -5,6 +5,7 @@ import httpx
 from typing import Dict, Any, List, Optional
 from urllib.parse import urlparse
 from adaptive.contracts import ImageOrigin, PageDocument, SyncError
+from adaptive.internal_links import LinkRewriter, LinkTarget
 from adaptive.egress_policy import EgressBinding, EgressPolicy, bind_egress, current_binding
 from adaptive.revision_approval import RevisionApprovals, has_restricted_marker
 from html_cleaner import HTMLCleaner
@@ -109,11 +110,15 @@ class BookStackSync:
             raise SyncError(f"Could not verify BookStack chapter {chapter_id}")
         return f"Chapter #{chapter_id}"
 
-    def load_page(self, page_id: int, timeout: float = 30.0, *, with_images: bool = True) -> Optional[PageDocument]:
+    def load_page(
+        self, page_id: int, timeout: float = 30.0, *, with_images: bool = True, resolve_links: Optional[bool] = None,
+    ) -> Optional[PageDocument]:
         """Read one page. 404 returns None. Credential, HTTP, and network failures raise SyncError.
 
         In policy mode a restricted page also returns None, before any image is fetched or described.
-        ``with_images=False`` reads text and parent metadata only (used for live binding checks).
+        ``with_images=False`` reads text and parent metadata only (used for live binding checks). Internal links are
+        resolved and rewritten (policy mode) only for a page that is being indexed: ``resolve_links`` defaults to
+        ``with_images``.
         """
         if self.approvals is not None and page_id not in self.approvals.digests:
             return None
@@ -154,7 +159,10 @@ class BookStackSync:
             html_content = page_data.get("html", "")
             image_descriptions = {}
             if self.policy is not None:
-                return self._load_policy_page(page_id, page_data, html_content, with_images)
+                return self._load_policy_page(
+                    page_id, page_data, html_content, with_images,
+                    with_images if resolve_links is None else resolve_links,
+                )
             if self.image_processor is None and any(
                 has_restricted_marker(str(page_data.get(field) or ""))
                 for field in ("name", "markdown", "html", "book_name", "chapter_name", "shelf_names", "tags_str")
@@ -222,22 +230,36 @@ class BookStackSync:
 
     def _load_policy_page(
         self, page_id: int, page_data: Dict[str, Any], html_content: str, with_images: bool,
+        resolve_links: bool = False,
     ) -> Optional[PageDocument]:
         raw_markdown = page_data.get("markdown", "")
-        if isinstance(raw_markdown, str) and raw_markdown.strip():
-            text_markdown = raw_markdown.strip()
-        else:
-            text_markdown = self.cleaner.clean_to_markdown(html_content)
-        text_page = self._policy_document(page_id, page_data, text_markdown)
+        has_markdown = isinstance(raw_markdown, str) and bool(raw_markdown.strip())
+        if has_restricted_marker(str(html_content or "")) or (has_markdown and has_restricted_marker(raw_markdown)):
+            logger.info("Page %s is restricted by the egress policy (marker); it will not be indexed", page_id)
+            return None
+        rewriter = None
+        if resolve_links:
+            # Links into BookStack lose their URL; links to restricted or unknown entities lose their text too.
+            rewriter = LinkRewriter(self._link_decider(page_id))
+            html_content = rewriter.html(html_content)
+            if has_markdown:
+                raw_markdown = rewriter.markdown(raw_markdown)
+
+        def clean(markdown: str) -> str:
+            return rewriter.bare(markdown) if rewriter is not None else markdown
+
+        text_markdown = raw_markdown.strip() if has_markdown else clean(self.cleaner.clean_to_markdown(html_content))
+        linked = self._linked_refs(rewriter, page_id)
+        if linked is None:
+            return None
+        text_page = self._policy_document(page_id, page_data, text_markdown, linked_pages=linked)
         reason = self.policy.restriction(text_page)
-        if reason is None and has_restricted_marker(str(html_content or "")):
-            reason = "marker"
         if reason is not None:
             logger.info("Page %s is restricted by the egress policy (%s); it will not be indexed", page_id, reason)
             return None
         if not with_images or self.image_processor is None or not html_content:
             return text_page
-        binding = EgressBinding()
+        binding = EgressBinding(recheck=self._recheck_for_ingest)
         binding.grant([text_page])
         origins_by_src: Dict[str, List[int]] = {}
         with bind_egress(binding):
@@ -251,19 +273,23 @@ class BookStackSync:
             origin for src in descriptions for origin in origins_by_src.get(src, []) if origin != int(page_id)
         })
         origins = []
+        owners = binding.cache.get("owners", {})
         for origin_id in origin_ids:
-            owner = binding.bound_page(origin_id)
-            if owner is None:
+            owner = owners.get(origin_id)
+            if owner is None or binding.bound_page(origin_id) is None:
                 logger.warning("Page %s image origin %s was not verified; indexing text only", page_id, origin_id)
                 return text_page
-            origins.append(ImageOrigin(page_id=owner.page_id, book_id=owner.book_id, chapter_id=owner.chapter_id))
+            origins.append(ImageOrigin(
+                page_id=owner.page_id, book_id=owner.book_id, chapter_id=owner.chapter_id, updated_at=owner.updated_at,
+            ))
         visuals = self.cleaner.visual_passages(html_content, descriptions)
         page = self._policy_document(
             page_id, page_data,
-            self.cleaner.clean_to_markdown(html_content, image_descriptions=descriptions),
-            text_markdown=self.cleaner.clean_to_markdown(html_content) if visuals else None,
+            clean(self.cleaner.clean_to_markdown(html_content, image_descriptions=descriptions)),
+            text_markdown=clean(self.cleaner.clean_to_markdown(html_content)) if visuals else None,
             visuals=visuals,
             image_origins=origins,
+            linked_pages=linked,
         )
         if not self.policy.allows(page):
             logger.warning("Page %s image descriptions failed the egress policy; indexing text only", page_id)
@@ -299,11 +325,124 @@ class BookStackSync:
             if owner is None or owner.page_id != uploaded_to or binding is None:
                 return None
             binding.grant([owner])
+            binding.cache.setdefault("owners", {})[uploaded_to] = owner
             return [int(page_id), uploaded_to]
         allow_external = os.getenv("IMAGE_ALLOW_EXTERNAL", "0").strip().lower() in {"1", "true", "yes", "on"}
         if allow_external and processor.is_trusted_image_url(src):
             return [int(page_id)]
         return None
+
+    def _recheck_for_ingest(self, page_id: int) -> Optional[PageDocument]:
+        """Live re-check before a vision retry or fallback model: the page must still load and be allowed."""
+        try:
+            return self.load_page(page_id, 10.0, with_images=False)
+        except SyncError:
+            return None
+
+    # Internal links ----------------------------------------------------------------------------------------------
+
+    def _linked_refs(self, rewriter: Optional["LinkRewriter"], page_id: int) -> Optional[List[ImageOrigin]]:
+        if rewriter is None:
+            return []
+        refs = []
+        for target_id in rewriter.kept_pages:
+            if target_id == int(page_id):
+                continue
+            target = rewriter.targets.get(target_id)
+            if target is None:
+                return None
+            refs.append(ImageOrigin(
+                page_id=target.page_id, book_id=target.book_id, chapter_id=target.chapter_id,
+                updated_at=target.updated_at,
+            ))
+        return refs
+
+    def _link_decider(self, page_id: int):
+        """Resolve an internal link: the allowed page id whose text may stay, the container id if allowed, or None."""
+        pages: Dict[int, Optional[PageDocument]] = {}
+
+        def page_allowed(target_id: Optional[int]) -> Optional[int]:
+            if not target_id:
+                return None
+            if target_id == int(page_id):
+                return target_id
+            if target_id not in pages:
+                try:
+                    pages[target_id] = self.load_page(target_id, 10.0, with_images=False)
+                except SyncError:
+                    pages[target_id] = None
+            page = pages[target_id]
+            if page is None or page.page_id != target_id or not self.policy.allows(page):
+                return None
+            decide.targets[target_id] = page
+            return target_id
+
+        def decide(target: LinkTarget) -> Optional[int]:
+            try:
+                if target.kind == "page_id":
+                    return page_allowed(target.key[0])
+                if target.kind == "attachment":
+                    return page_allowed(self._attachment_owner(target.key[0]))
+                if target.kind == "page_slug":
+                    return page_allowed(self._slug_id("pages", target.key[1], target.key[0]))
+                if target.kind == "chapter_slug":
+                    chapter = self._entity("chapters", self._slug_id("chapters", target.key[1], target.key[0]))
+                    if chapter is None or self.policy.container_restriction(
+                        int(chapter.get("book_id") or 0), int(chapter.get("id") or 0),
+                    ) or has_restricted_marker(str(chapter.get("name") or "")):
+                        return None
+                    return self._book_allowed(int(chapter.get("book_id") or 0))
+                if target.kind == "book_slug":
+                    return self._book_allowed(self._slug_id("books", target.key[0]))
+                if target.kind == "shelf_slug":
+                    shelf = self._entity("shelves", self._slug_id("shelves", target.key[0]))
+                    if shelf is None or has_restricted_marker(str(shelf.get("name") or "")):
+                        return None
+                    return int(shelf["id"])
+            except Exception as exc:
+                logger.warning("Could not resolve an internal link on page %s: %s", page_id, type(exc).__name__)
+            return None
+
+        decide.targets = {}
+        return decide
+
+    def _book_allowed(self, book_id: Optional[int]) -> Optional[int]:
+        book = self._entity("books", book_id)
+        if book is None or self.policy.container_restriction(int(book["id"])) or has_restricted_marker(str(book.get("name") or "")):
+            return None
+        return int(book["id"])
+
+    def _entity(self, kind: str, entity_id: Optional[int]) -> Optional[dict]:
+        if not entity_id:
+            return None
+        with httpx.Client(timeout=10.0) as client:
+            res = client.get(f"{self.bookstack_url}/api/{kind}/{int(entity_id)}", headers=self._get_headers())
+        if res.status_code != 200:
+            return None
+        data = res.json()
+        return data if isinstance(data, dict) and data.get("id") == int(entity_id) else None
+
+    def _attachment_owner(self, attachment_id: int) -> Optional[int]:
+        attachment = self._entity("attachments", attachment_id)
+        owner = attachment.get("uploaded_to") if attachment else None
+        return owner if type(owner) is int and owner > 0 else None
+
+    def _slug_id(self, kind: str, slug: str, book_slug: Optional[str] = None) -> Optional[int]:
+        """The single entity with this slug (and book slug); anything else is unresolvable."""
+        with httpx.Client(timeout=10.0) as client:
+            res = client.get(
+                f"{self.bookstack_url}/api/{kind}", params={"filter[slug]": slug, "count": 100},
+                headers=self._get_headers(),
+            )
+        if res.status_code != 200:
+            return None
+        rows = [
+            row for row in (res.json().get("data") or [])
+            if isinstance(row, dict) and row.get("slug") == slug and (book_slug is None or row.get("book_slug") == book_slug)
+        ]
+        if len(rows) != 1 or type(rows[0].get("id")) is not int:
+            return None
+        return int(rows[0]["id"])
 
     def _image_uploaded_to(self, path: str) -> Optional[int]:
         """Resolve a BookStack upload path to the page the image was uploaded to."""

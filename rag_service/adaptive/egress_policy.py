@@ -18,9 +18,10 @@ import unicodedata
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, Iterator, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence
 
 from adaptive.contracts import PageDocument
+from adaptive.internal_links import internal_link_refs
 
 logger = logging.getLogger("EgressPolicy")
 
@@ -129,6 +130,16 @@ class EgressPolicy:
             return "denied_chapter"
         return None
 
+    def container_restriction(self, book_id: int, chapter_id: int = 0) -> Optional[str]:
+        """Restriction of a book or chapter itself (links to containers)."""
+        if book_id <= 0:
+            return "unresolved_book"
+        if book_id in self.book_ids:
+            return "denied_book"
+        if chapter_id in self.chapter_ids:
+            return "denied_chapter"
+        return None
+
     def restriction(self, page: PageDocument) -> Optional[str]:
         reason = self.location_restriction(page.page_id, page.book_id, page.chapter_id)
         if reason is not None:
@@ -138,6 +149,11 @@ class EgressPolicy:
             for origin in page.image_origins
         ):
             return "denied_image_origin"
+        if any(
+            self.location_restriction(target.page_id, target.book_id, target.chapter_id) is not None
+            for target in page.linked_pages
+        ):
+            return "denied_link_target"
         if any(has_marker(text) for text in _page_texts(page)):
             return "marker"
         return None
@@ -179,8 +195,17 @@ class EgressBinding:
     page (or None); the binding keeps the page's book and chapter for the guard.
     """
 
-    def __init__(self, admit: Optional[Callable[[int], Any]] = None):
+    def __init__(
+        self,
+        admit: Optional[Callable[[int], Any]] = None,
+        *,
+        recheck: Optional[Callable[[int], Any]] = None,
+        recheck_catalog: Optional[Callable[[List[int]], Iterable[int]]] = None,
+    ):
         self._admit = admit
+        # Retries and fallback models re-verify every declared page live; nothing is reused from the cache.
+        self._recheck = recheck or admit
+        self._recheck_catalog = recheck_catalog
         self.bound: Dict[int, Optional[BoundPage]] = {}
         self.cache: Dict[str, Any] = {}
         # Catalog grants are separate: they cover only catalog_answer requests and never bind a page's content.
@@ -222,6 +247,42 @@ class EgressBinding:
             if self.bound[page_id] is not None:
                 allowed.add(page_id)
         return allowed
+
+    def reverify(self, page_ids: Iterable[int], *, catalog: bool = False) -> bool:
+        """Re-run the live check for pages already bound (retry or fallback attempt). False denies the attempt."""
+        catalog_ids = []
+        for page_id in dict.fromkeys(int(item) for item in page_ids):
+            if self.bound.get(page_id) is not None:
+                if self._recheck is None:
+                    return False
+                try:
+                    verified = self._recheck(page_id)
+                except Exception:
+                    verified = None
+                fresh = (
+                    _bound_page(verified) if verified is not None and verified is not False
+                    and getattr(verified, "page_id", None) == page_id else None
+                )
+                self.bound[page_id] = fresh
+                if fresh is None:
+                    return False
+            elif catalog and page_id in self.catalog:
+                catalog_ids.append(page_id)
+            else:
+                return False
+        if catalog_ids:
+            if self._recheck_catalog is None:
+                return False
+            try:
+                still = {int(item) for item in self._recheck_catalog(catalog_ids)}
+            except Exception:
+                still = set()
+            for page_id in catalog_ids:
+                if page_id not in still:
+                    self.catalog.pop(page_id, None)
+            if set(catalog_ids) - still:
+                return False
+        return True
 
     def bound_page(self, page_id: int) -> Optional[BoundPage]:
         return self.bound.get(int(page_id))
@@ -307,13 +368,19 @@ class EgressGuard:
     def __init__(self, policy: EgressPolicy):
         self.policy = policy
 
-    def authorize(self, kind: str, purpose: str, body: Any, page_ids: Optional[Sequence[int]]) -> None:
+    def authorize(
+        self, kind: str, purpose: str, body: Any, page_ids: Optional[Sequence[int]], *, attempt: int = 0,
+    ) -> None:
         if kind not in OUTBOUND_KINDS:
             raise EgressDenied(f"unknown outbound kind {kind}")
         declared = {int(page_id) for page_id in (page_ids or [])}
         texts = list(_strings(body, images=kind == "vision"))
         if any(has_marker(text) for text in texts):
             raise EgressDenied(f"{kind}/{purpose}: restricted marker in outbound request")
+        links = [target for text in texts for target in internal_link_refs(text)]
+        if any(target.kind != "page_id" or target.key[0] not in declared for target in links):
+            # Stored text never keeps internal links; one here is unresolved or points at an undeclared page.
+            raise EgressDenied(f"{kind}/{purpose}: internal link to an undeclared or unresolved BookStack entity")
         if kind == "embedding_query":
             if declared:
                 raise EgressDenied("query embeddings must not carry page ids")
@@ -325,6 +392,10 @@ class EgressGuard:
         if any(page_id <= 0 or page_id in self.policy.page_ids for page_id in declared):
             raise EgressDenied(f"{kind}/{purpose}: restricted page id")
         binding = current_binding()
+        if attempt > 0 and declared and (
+            binding is None or not binding.reverify(declared, catalog=kind == "llm" and purpose == "catalog_answer")
+        ):
+            raise EgressDenied(f"{kind}/{purpose}: re-verification before retry failed")
         if kind == "llm":
             referenced = _referenced_page_ids(body, texts)
             if referenced - declared:
@@ -388,8 +459,14 @@ def active_guard() -> Optional[EgressGuard]:
     return _GUARD
 
 
-def authorize_outbound(kind: str, purpose: str, body: Any, page_ids: Optional[Sequence[int]] = None) -> None:
-    """Called by every provider client right before it sends a request."""
+def authorize_outbound(
+    kind: str, purpose: str, body: Any, page_ids: Optional[Sequence[int]] = None, *, attempt: int = 0,
+) -> None:
+    """Called by every provider client right before it sends a request.
+
+    ``attempt`` counts earlier attempts of the same call (HTTP retry, larger-cap retry, fallback model); from the
+    second attempt on, every declared page is re-verified live before the request may go out.
+    """
     guard = _GUARD
     if guard is None:
         if _MODE == "revision_manifest" or _UNGUARDED_FOR_TESTS:
@@ -397,7 +474,7 @@ def authorize_outbound(kind: str, purpose: str, body: Any, page_ids: Optional[Se
         logger.warning("Outbound provider request refused: egress protection is not configured")
         raise EgressDenied("egress protection is not configured; external providers are disabled")
     try:
-        guard.authorize(kind, purpose, body, page_ids)
+        guard.authorize(kind, purpose, body, page_ids, attempt=attempt)
     except EgressDenied as exc:
         logger.warning("Outbound provider request refused: %s", exc)
         raise
