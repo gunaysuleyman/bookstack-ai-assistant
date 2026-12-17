@@ -495,8 +495,10 @@ _DERIVED_FROM: contextvars.ContextVar[Optional[tuple]] = contextvars.ContextVar(
 
 @contextmanager
 def derived_from(page_ids: Iterable[int]):
-    """Query embeddings made inside this block embed model output written from these evidence pages."""
-    token = _DERIVED_FROM.set(tuple(sorted({int(page_id) for page_id in page_ids})))
+    """Query embeddings made inside this block embed text a model wrote after seeing these pages (adds to any
+    enclosing block: a follow-up written from evidence while a page is open declares both)."""
+    outer = set(_DERIVED_FROM.get() or ())
+    token = _DERIVED_FROM.set(tuple(sorted(outer | {int(page_id) for page_id in page_ids})))
     try:
         yield
     finally:

@@ -793,7 +793,11 @@ class AdaptiveEngine:
                 elif library_fallback:
                     decision = resolve_route("route", {"intent": "document"}, query)
                     decision["reason"] = "no_current_page_library_fallback"
-                payload = self._execute_decision(decision, scope, current_page, query)
+                # The router saw the open page's title: any query it wrote declares that page for its embedding.
+                with derived_from([self._current_page_id(current_page)]) if (
+                    self.policy is not None and has_current_page
+                ) else nullcontext():
+                    payload = self._execute_decision(decision, scope, current_page, query)
                 if library_fallback:
                     payload["search_scope"] = "library"
                 if decision["validation"] == "accepted" and decision["tool"] and not payload.get("ok"):
@@ -803,7 +807,10 @@ class AdaptiveEngine:
                 decisions.append(decision)
                 payloads.append(payload)
 
-            outcome = self._route_outcome(query, decisions, payloads, scope, current_page, history_text)
+            with derived_from([self._current_page_id(current_page)]) if (
+                self.policy is not None and has_current_page
+            ) else nullcontext():
+                outcome = self._route_outcome(query, decisions, payloads, scope, current_page, history_text)
             trace = outcome["trace"]
             if outcome["answered"]:
                 if outcome["kind"] == "greeting":
