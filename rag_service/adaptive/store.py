@@ -823,14 +823,25 @@ class StateStore:
         return old_ids
 
     def advance_unchanged(self, page: PageDocument, active_revision: str, generation: int) -> bool:
-        updated = self.conn.execute(
-            """
-            UPDATE page_state SET generation = ?, source_updated_at = ?, updated_at = ?
-            WHERE page_id = ? AND status = 'published' AND active_revision = ? AND generation <= ?
-            """,
-            (generation, page.updated_at, time.time(), page.page_id, active_revision, generation),
-        )
+        with self.transaction():
+            updated = self.conn.execute(
+                """
+                UPDATE page_state SET generation = ?, source_updated_at = ?, updated_at = ?
+                WHERE page_id = ? AND status = 'published' AND active_revision = ? AND generation <= ?
+                """,
+                (generation, page.updated_at, time.time(), page.page_id, active_revision, generation),
+            )
+            if updated.rowcount == 1:
+                self._refresh_snapshot(page, active_revision)
         return updated.rowcount == 1
+
+    def _refresh_snapshot(self, page: Any, revision_id: str) -> None:
+        # The content is unchanged; keep the stored revision's metadata (book, chapter, updated_at) current
+        # so live binding compares against what BookStack reports now.
+        self.conn.execute(
+            "UPDATE revisions SET page_json = ? WHERE revision_id = ? AND page_id = ?",
+            (page.model_dump_json(), revision_id, page.page_id),
+        )
 
     def update_metadata_only(self, page: Any, metadata_hash: str, generation: int) -> bool:
         state = self.get_page_state(page.page_id)
@@ -863,6 +874,8 @@ class StateStore:
                     page.page_id,
                 ),
             )
+            if state["active_revision"]:
+                self._refresh_snapshot(page, str(state["active_revision"]))
             self.conn.execute(
                 """
                 UPDATE catalog_pages
