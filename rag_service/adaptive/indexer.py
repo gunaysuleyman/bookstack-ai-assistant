@@ -7,6 +7,7 @@ from typing import List, Optional, Sequence
 from adaptive.chunking import chunk_document
 from adaptive.config import Settings
 from adaptive.contracts import PageDocument
+from adaptive.egress_policy import EgressBinding, EgressPolicy, bind_egress
 from adaptive.revision_approval import RevisionApprovals
 from adaptive.store import StateStore
 from adaptive.vector_index import VectorIndex
@@ -34,17 +35,31 @@ def metadata_hash(page: PageDocument) -> str:
 
 
 class Indexer:
-    def __init__(self, store: StateStore, vectors: VectorIndex, settings: Settings, approvals: Optional[RevisionApprovals] = None):
+    def __init__(
+        self,
+        store: StateStore,
+        vectors: VectorIndex,
+        settings: Settings,
+        approvals: Optional[RevisionApprovals] = None,
+        policy: Optional[EgressPolicy] = None,
+    ):
+        if approvals is not None and policy is not None:
+            raise ValueError("Use either revision approvals or the egress policy")
         self.store = store
         self.vectors = vectors
         self.settings = settings
         self.approvals = approvals
+        self.policy = policy
         self.fail_fts = False
         self.stop_after: Optional[str] = None
 
     def upsert(self, page: PageDocument, generation: Optional[int] = None) -> str:
         generation = page.generation if generation is None else generation
         if self.approvals is not None and not self.approvals.allows(page):
+            return self.delete(page.page_id, generation)
+        if self.policy is not None and not self.policy.allows(page):
+            # Evaluated before chunking and embedding: restricted pages lose every chunk, vector and catalog row.
+            logger.info("Page %s is restricted by the egress policy; tombstoning", page.page_id)
             return self.delete(page.page_id, generation)
         state = self.store.get_page_state(page.page_id)
         if state and int(state["generation"]) > generation:
@@ -117,11 +132,14 @@ class Indexer:
                     "index_version": self.settings.index_version,
                 }
             )
-        self.vectors.add(
-            [child.chunk_id for child in children],
-            [child.embed_text for child in children],
-            metadatas,
-        )
+        ingest = EgressBinding()
+        ingest.grant([page.page_id])
+        with bind_egress(ingest):
+            self.vectors.add(
+                [child.chunk_id for child in children],
+                [child.embed_text for child in children],
+                metadatas,
+            )
         if self.stop_after == "vectors":
             return "stopped_after_vectors"
         try:
@@ -167,7 +185,10 @@ class Indexer:
             revision_id = revision["revision_id"]
             same_schema = revision["chunk_schema_version"] == self.settings.chunk_schema_version
             same_model = revision["embedding_model_id"] == self.settings.embedding_model_id
-            approved = self.approvals is None or self.approvals.allows(PageDocument.model_validate_json(revision["page_json"]))
+            staged = PageDocument.model_validate_json(revision["page_json"])
+            approved = (self.approvals is None or self.approvals.allows(staged)) and (
+                self.policy is None or self.policy.allows(staged)
+            )
             if revision["state"] == "prepared" or not (same_schema and same_model and approved):
                 ids = self.store.discard_revision(revision_id)
                 self.vectors.delete(ids)
@@ -198,6 +219,32 @@ class Indexer:
             self.store.clear_gc(gc_ids)
             actions.append(f"gc:{len(gc_ids)}")
         return actions
+
+    def restricted_published_pages(self) -> List[int]:
+        """Published pages whose stored revision fails the egress policy (must stay empty)."""
+        if self.policy is None:
+            return []
+        ids = [int(row["page_id"]) for row in self.store.conn.execute(
+            "SELECT page_id FROM page_state WHERE status = 'published'"
+        ).fetchall()]
+        snapshots = self.store.published_snapshots(ids, include_pending=True)
+        restricted = [page_id for page_id in ids if page_id not in snapshots]
+        for page_id, row in snapshots.items():
+            if not self.policy.allows(PageDocument.model_validate_json(row["page_json"])):
+                restricted.append(page_id)
+        return sorted(restricted)
+
+    def enforce_policy(self) -> List[int]:
+        """Tombstone every published page whose stored revision the current policy denies."""
+        removed = []
+        for page_id in self.restricted_published_pages():
+            state = self.store.get_page_state(page_id)
+            generation = (int(state["generation"]) if state else 0) + 1
+            self.delete(page_id, generation)
+            removed.append(page_id)
+        if removed:
+            logger.warning("Egress policy tombstoned %s stored pages", len(removed))
+        return removed
 
     def active_text(self, page_id: int) -> str:
         state = self.store.get_page_state(page_id)

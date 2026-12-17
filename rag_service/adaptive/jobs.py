@@ -26,6 +26,12 @@ def document_from_payload(payload: dict, generation: int) -> Optional[PageDocume
     )
 
 
+def _refuse_legacy_in_policy_mode(indexer: Indexer, legacy, trust_payload: bool) -> None:
+    # The legacy collection embeds without page ids and the payload is not live data.
+    if getattr(indexer, "policy", None) is not None and (legacy is not None or trust_payload):
+        raise RuntimeError("Legacy indexing and trusted webhook payloads are disabled in egress policy mode")
+
+
 def next_generation(store: StateStore, page_id: int) -> int:
     state = store.get_page_state(page_id)
     current = int(state["generation"]) if state else 0
@@ -34,6 +40,7 @@ def next_generation(store: StateStore, page_id: int) -> int:
 
 def apply_page_job(job: SyncJob, indexer: Indexer, loader: PageLoader, legacy=None, *, trust_payload: bool = True) -> str:
     """Index a webhook job. A page id without markdown is loaded; load errors propagate."""
+    _refuse_legacy_in_policy_mode(indexer, legacy, trust_payload)
     if job.event == "page_delete":
         if legacy is not None:
             legacy.delete_page(job.page_id)
@@ -67,6 +74,7 @@ def apply_reconcile(
     verify_all: bool = False,
 ) -> dict:
     """Compare remote stubs with the adaptive index. A failed read does not delete local pages."""
+    _refuse_legacy_in_policy_mode(indexer, legacy, False)
     remote = list(list_remote())
     local_ids = set(store.list_page_ids() if local_page_ids is None else local_page_ids)
     if local_ids and not remote:

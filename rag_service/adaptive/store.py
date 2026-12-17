@@ -549,24 +549,39 @@ class StateStore:
         ).fetchall()
         return {int(row["page_id"]): str(row["active_revision"]) for row in rows}
 
-    def published_snapshots(self, page_ids: Iterable[int]) -> Dict[int, sqlite3.Row]:
-        return {
-            int(row["page_id"]): row for row in self._read_conn.execute(
-                """
-                SELECT p.page_id, p.active_revision, r.page_json
-                FROM page_state p
-                JOIN revisions r ON r.revision_id = p.active_revision AND r.page_id = p.page_id
-                WHERE p.status = 'published'
-                  AND p.page_id IN (SELECT value FROM json_each(?))
+    def published_snapshots(self, page_ids: Iterable[int], *, include_pending: bool = False) -> Dict[int, sqlite3.Row]:
+        pending = "" if include_pending else """
                   AND NOT EXISTS (
                       SELECT 1 FROM sync_jobs j
                       WHERE j.page_id = p.page_id AND j.generation > p.generation
                         AND j.event IN ('page_upsert', 'page_delete') AND j.status != 'superseded'
-                  )
+                  )"""
+        return {
+            int(row["page_id"]): row for row in self._read_conn.execute(
+                f"""
+                SELECT p.page_id, p.active_revision, r.page_json
+                FROM page_state p
+                JOIN revisions r ON r.revision_id = p.active_revision AND r.page_id = p.page_id
+                WHERE p.status = 'published'
+                  AND p.page_id IN (SELECT value FROM json_each(?)){pending}
                 """,
-                (json.dumps(list(page_ids)),),
+                (json.dumps([int(page_id) for page_id in page_ids]),),
             ).fetchall()
         }
+
+    def container_page_ids(self, *, book_id: Optional[int] = None, chapter_id: Optional[int] = None) -> List[int]:
+        """Indexed pages that the store places in a book or chapter."""
+        if chapter_id:
+            rows = self.conn.execute("SELECT page_id FROM catalog_pages WHERE chapter_id = ?", (int(chapter_id),)).fetchall()
+        else:
+            rows = self.conn.execute(
+                """
+                SELECT page_id FROM page_state WHERE book_id = ? AND status != 'tombstone'
+                UNION SELECT page_id FROM catalog_pages WHERE book_id = ?
+                """,
+                (int(book_id or 0), int(book_id or 0)),
+            ).fetchall()
+        return sorted({int(row["page_id"]) for row in rows if int(row["page_id"]) > 0})
 
     def list_page_ids(self, *, bookstack_only: bool = False) -> List[int]:
         source_filter = " AND page_id > 0" if bookstack_only else ""

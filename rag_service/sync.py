@@ -1,8 +1,11 @@
 import os
+import re
 import logging
 import httpx
 from typing import Dict, Any, List, Optional
+from urllib.parse import urlparse
 from adaptive.contracts import PageDocument, SyncError
+from adaptive.egress_policy import EgressBinding, EgressPolicy, bind_egress, current_binding
 from adaptive.revision_approval import RevisionApprovals, has_restricted_marker
 from html_cleaner import HTMLCleaner
 from rag_engine import RAGEngine
@@ -10,9 +13,18 @@ from image_processor import ImageProcessor
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("BookStackSync")
+_IMAGE_VARIANT = re.compile(r"/(?:scaled-\d+-\d*|thumbs-\d+-\d+)/")
+
 
 class BookStackSync:
-    def __init__(self, rag_engine: Optional[RAGEngine], approvals: Optional[RevisionApprovals] = None, *, text_only: bool = False):
+    def __init__(
+        self,
+        rag_engine: Optional[RAGEngine],
+        approvals: Optional[RevisionApprovals] = None,
+        *,
+        text_only: bool = False,
+        policy: Optional[EgressPolicy] = None,
+    ):
         self.bookstack_url = os.getenv("BOOKSTACK_URL", "http://bookstack:80").rstrip("/")
         self.external_url = os.getenv("BOOKSTACK_EXTERNAL_URL", "http://localhost:6875").rstrip("/")
         self.token_id = os.getenv("BOOKSTACK_TOKEN_ID", "")
@@ -20,8 +32,15 @@ class BookStackSync:
         self.cleaner = HTMLCleaner()
         self.rag_engine = rag_engine
         self.approvals = approvals
-        self.require_fresh_parents = approvals is not None or text_only
-        self.image_processor = None if approvals is not None or text_only else ImageProcessor(db_dir=self.rag_engine.chroma_dir)
+        self.policy = policy
+        self.require_fresh_parents = approvals is not None or policy is not None or text_only
+        if approvals is not None or text_only:
+            self.image_processor = None
+        elif policy is not None:
+            db_dir = self.rag_engine.chroma_dir if self.rag_engine is not None else None
+            self.image_processor = ImageProcessor(db_dir=db_dir, origin_resolver=self._image_origin)
+        else:
+            self.image_processor = ImageProcessor(db_dir=self.rag_engine.chroma_dir)
         
         self.book_cache: Dict[int, Dict[str, Any]] = {}
         self.chapter_cache: Dict[int, str] = {}
@@ -90,8 +109,12 @@ class BookStackSync:
             raise SyncError(f"Could not verify BookStack chapter {chapter_id}")
         return f"Chapter #{chapter_id}"
 
-    def load_page(self, page_id: int, timeout: float = 30.0) -> Optional[PageDocument]:
-        """Read one page. 404 returns None. Credential, HTTP, and network failures raise SyncError."""
+    def load_page(self, page_id: int, timeout: float = 30.0, *, with_images: bool = True) -> Optional[PageDocument]:
+        """Read one page. 404 returns None. Credential, HTTP, and network failures raise SyncError.
+
+        In policy mode a restricted page also returns None, before any image is fetched or described.
+        ``with_images=False`` reads text and parent metadata only (used for live binding checks).
+        """
         if self.approvals is not None and page_id not in self.approvals.digests:
             return None
         self._require_credentials()
@@ -130,12 +153,14 @@ class BookStackSync:
             page_data["url"] = f"{self.external_url}/link/{page_id}"
             html_content = page_data.get("html", "")
             image_descriptions = {}
+            if self.policy is not None:
+                return self._load_policy_page(page_id, page_data, html_content, with_images)
             if self.image_processor is None and any(
                 has_restricted_marker(str(page_data.get(field) or ""))
                 for field in ("name", "markdown", "html", "book_name", "chapter_name", "shelf_names", "tags_str")
             ):
                 return None
-            if html_content and self.image_processor is not None:
+            if html_content and self.image_processor is not None and with_images:
                 try:
                     image_descriptions = self.image_processor.process_page_images(
                         page_id=page_id,
@@ -179,6 +204,162 @@ class BookStackSync:
             logger.error(f"Error syncing page ID {page_id}: {exc}")
             raise SyncError(f"Error syncing page ID {page_id}: {exc}") from exc
 
+    def _policy_document(self, page_id: int, page_data: Dict[str, Any], markdown: str, **extra) -> PageDocument:
+        return PageDocument(
+            page_id=int(page_id),
+            name=str(page_data.get("name") or ""),
+            markdown=markdown,
+            book_id=int(page_data.get("book_id") or 0),
+            book_name=str(page_data.get("book_name") or "General Library"),
+            chapter_id=int(page_data.get("chapter_id") or 0),
+            chapter_name=str(page_data.get("chapter_name") or "General Chapter"),
+            shelf_names=list(page_data.get("shelf_names") or []),
+            tags_str=str(page_data.get("tags_str") or ""),
+            url=str(page_data.get("url") or ""),
+            updated_at=str(page_data.get("updated_at") or ""),
+            **extra,
+        )
+
+    def _load_policy_page(
+        self, page_id: int, page_data: Dict[str, Any], html_content: str, with_images: bool,
+    ) -> Optional[PageDocument]:
+        raw_markdown = page_data.get("markdown", "")
+        if isinstance(raw_markdown, str) and raw_markdown.strip():
+            text_markdown = raw_markdown.strip()
+        else:
+            text_markdown = self.cleaner.clean_to_markdown(html_content)
+        text_page = self._policy_document(page_id, page_data, text_markdown)
+        reason = self.policy.restriction(text_page)
+        if reason is None and has_restricted_marker(str(html_content or "")):
+            reason = "marker"
+        if reason is not None:
+            logger.info("Page %s is restricted by the egress policy (%s); it will not be indexed", page_id, reason)
+            return None
+        if not with_images or self.image_processor is None or not html_content:
+            return text_page
+        binding = EgressBinding()
+        binding.grant([page_id])
+        origins_by_src: Dict[str, List[int]] = {}
+        with bind_egress(binding):
+            descriptions = self.image_processor.process_page_images(
+                page_id=page_id, html_content=html_content, auth_headers=self._get_headers(),
+                origins_out=origins_by_src,
+            )
+        if not descriptions:
+            return text_page
+        origins = sorted({
+            origin for src in descriptions for origin in origins_by_src.get(src, []) if origin != int(page_id)
+        })
+        visuals = self.cleaner.visual_passages(html_content, descriptions)
+        page = self._policy_document(
+            page_id, page_data,
+            self.cleaner.clean_to_markdown(html_content, image_descriptions=descriptions),
+            text_markdown=self.cleaner.clean_to_markdown(html_content) if visuals else None,
+            visuals=visuals,
+            image_origin_page_ids=origins,
+        )
+        if not self.policy.allows(page):
+            logger.warning("Page %s image descriptions failed the egress policy; indexing text only", page_id)
+            return text_page
+        return page
+
+    def _image_origin(self, src: str, page_id: int) -> Optional[List[int]]:
+        """Pages whose policy must allow an image before its bytes go to a vision provider.
+
+        Inline data: images belong to their page. BookStack uploads are resolved to the image record's
+        uploaded_to page, which must itself be policy-allowed. Anything unresolvable is blocked.
+        """
+        processor = self.image_processor
+        if processor is None:
+            return None
+        if src.startswith("data:"):
+            return [int(page_id)] if processor.decode_data_image(src) else None
+        if processor.is_bookstack_url(src):
+            path = src if src.startswith("/") else urlparse(src).path
+            path = _IMAGE_VARIANT.sub("/", path.split("?", 1)[0].split("#", 1)[0])
+            if not path.startswith("/uploads/images/") or ".." in path:
+                return None
+            uploaded_to = self._image_uploaded_to(path)
+            if not uploaded_to:
+                return None
+            if uploaded_to == int(page_id):
+                return [int(page_id)]
+            try:
+                owner = self.load_page(uploaded_to, 10.0, with_images=False)
+            except SyncError:
+                return None
+            binding = current_binding()
+            if owner is None or owner.page_id != uploaded_to or binding is None:
+                return None
+            binding.grant([uploaded_to])
+            return [int(page_id), uploaded_to]
+        allow_external = os.getenv("IMAGE_ALLOW_EXTERNAL", "0").strip().lower() in {"1", "true", "yes", "on"}
+        if allow_external and processor.is_trusted_image_url(src):
+            return [int(page_id)]
+        return None
+
+    def _image_uploaded_to(self, path: str) -> Optional[int]:
+        """Resolve a BookStack upload path to the page the image was uploaded to."""
+        try:
+            self._require_credentials()
+            with httpx.Client(timeout=10.0) as client:
+                res = client.get(
+                    f"{self.bookstack_url}/api/image-gallery",
+                    params={"filter[path]": path, "count": 2},
+                    headers=self._get_headers(),
+                )
+                if res.status_code != 200:
+                    return None
+                rows = res.json().get("data")
+        except Exception as exc:
+            logger.warning("Could not resolve image origin %s: %s", path, exc)
+            return None
+        if not isinstance(rows, list):
+            return None
+        matches = [
+            row for row in rows
+            if isinstance(row, dict) and (row.get("path") == path or urlparse(str(row.get("url") or "")).path == path)
+        ]
+        if len(matches) != 1:
+            return None
+        uploaded_to = matches[0].get("uploaded_to")
+        if isinstance(uploaded_to, bool) or not isinstance(uploaded_to, int) or not 1 <= uploaded_to <= 2**63 - 1:
+            return None
+        return uploaded_to
+
+    def list_container_page_ids(self, *, book_id: Optional[int] = None, chapter_id: Optional[int] = None) -> List[int]:
+        """Page ids currently in a BookStack book or chapter. A missing container returns []."""
+        self._require_credentials()
+        kind, item_id = ("chapters", chapter_id) if chapter_id else ("books", book_id)
+        try:
+            with httpx.Client(timeout=30.0) as client:
+                res = client.get(f"{self.bookstack_url}/api/{kind}/{int(item_id)}", headers=self._get_headers())
+                if res.status_code == 404:
+                    return []
+                if res.status_code >= 400:
+                    raise SyncError(f"BookStack {kind} {item_id} failed with HTTP {res.status_code}")
+                data = res.json()
+        except SyncError:
+            raise
+        except Exception as exc:
+            raise SyncError(f"Could not list BookStack {kind} {item_id}: {exc}") from exc
+        ids = []
+        if chapter_id:
+            entries = data.get("pages") or []
+        else:
+            entries = []
+            for item in data.get("contents") or []:
+                if not isinstance(item, dict):
+                    continue
+                if item.get("type") == "chapter":
+                    entries.extend(item.get("pages") or [])
+                else:
+                    entries.append(item)
+        for entry in entries:
+            if isinstance(entry, dict) and type(entry.get("id")) is int and entry["id"] > 0:
+                ids.append(int(entry["id"]))
+        return list(dict.fromkeys(ids))
+
     def index_loaded_page(self, page: PageDocument) -> None:
         page_data = {
             "id": page.page_id,
@@ -216,7 +397,8 @@ class BookStackSync:
 
         return apply_reconcile(
             store, indexer, self.load_page, self.list_page_stubs,
-            legacy=self if self.approvals is None else None, verify_all=self.approvals is not None,
+            legacy=self if self.approvals is None and self.policy is None else None,
+            verify_all=self.approvals is not None or self.policy is not None,
             local_page_ids=store.list_page_ids(bookstack_only=True),
         )
 

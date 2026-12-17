@@ -150,6 +150,7 @@ class EgressBinding:
         self.bound: Dict[int, bool] = {}
         self.provider_failed = False
         self.denied = False
+        self.verification_failed = False
 
     def grant(self, page_ids: Iterable[int]) -> None:
         for page_id in page_ids:

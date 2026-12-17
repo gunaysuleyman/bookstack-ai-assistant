@@ -366,6 +366,7 @@ class ImageProcessor:
         html_content: str,
         auth_headers: Optional[Dict[str, str]] = None,
         transport: Optional[httpx.BaseTransport] = None,
+        origins_out: Optional[Dict[str, List[int]]] = None,
     ) -> Dict[str, str]:
         """
         Parses page images, revalidates bytes, and analyzes changed images.
@@ -423,6 +424,8 @@ class ImageProcessor:
                 if cached and cached[0] and not (origins is not None and has_marker(cached[0])):
                     self._save_image_cache(src, page_id, img_hash, alt, cached[0], etag, last_modified, origins)
                     image_descriptions[src] = cached[0]
+                    if origins_out is not None and origins:
+                        origins_out[src] = list(origins)
                     continue
                 mime_type = self._detect_mime_type(img_bytes, src)
                 if origins is not None:
@@ -436,6 +439,8 @@ class ImageProcessor:
                 if desc:
                     self._save_image_cache(src, page_id, img_hash, alt, desc, etag, last_modified, origins)
                     image_descriptions[src] = desc
+                    if origins_out is not None and origins:
+                        origins_out[src] = list(origins)
             except Exception as exc:
                 logger.error("Error processing image %s for page %s: %s", src, page_id, exc)
         return image_descriptions

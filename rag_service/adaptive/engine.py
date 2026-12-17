@@ -6,6 +6,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from adaptive.config import Settings
 from adaptive.contracts import AuthorizationScope, EvidenceAssessment, PageDocument, QueryPlan, RetrievalCandidate, SyncError
+from adaptive.egress_policy import EgressBinding, EgressDenied, EgressPolicy, bind_egress, current_binding, has_marker
 from adaptive.hybrid import HybridSearcher, dedupe_candidates, rank_candidates
 from adaptive.packer import pack_context
 from adaptive.provider import BudgetExhausted, CallBudget, FunctionCall, bind_budget, function_response_content, remaining_model_calls
@@ -173,7 +174,13 @@ class AdaptiveEngine:
         clock=None,
         approvals: Optional[RevisionApprovals] = None,
         page_loader: Optional[Callable[[int, float], Optional[PageDocument]]] = None,
+        policy: Optional[EgressPolicy] = None,
     ):
+        if approvals is not None and policy is not None:
+            raise ValueError("Use either revision approvals or the egress policy")
+        if policy is not None and page_loader is None:
+            raise ValueError("The egress policy requires a live BookStack metadata reader")
+        self.policy = policy
         self.store = store
         self.vectors = vectors
         self.settings = settings
@@ -187,6 +194,8 @@ class AdaptiveEngine:
             store, vectors, acl_batch=settings.acl_batch, hierarchy_search=settings.hierarchy_search,
         )
         self.tools = ToolRegistry(store, self.searcher, settings, reranker=reranker)
+        if policy is not None:
+            self.tools.catalog_filter = self._policy_catalog_ids
         self._clock = clock
 
     def answer(
@@ -201,9 +210,133 @@ class AdaptiveEngine:
         budget = CallBudget(self.settings.max_model_calls, deadline_s, now=self._clock)
         reads = self.store.search_reads() if self.settings.sqlite_search_readers else nullcontext()
         with bind_budget(budget), bind_vector_search_budget(deadline_s), reads:
-            return self._answer_bound(query, scope, current_page, history, diagnostics, budget)
+            if self.policy is None:
+                return self._answer_bound(query, scope, current_page, history, diagnostics, budget)
+            binding = EgressBinding(admit=self._bind_live_page)
+            with bind_egress(binding):
+                result = self._answer_bound(query, scope, current_page, history, diagnostics, budget)
+            if binding.provider_failed:
+                raise ApprovedAnswerUnavailable
+            if binding.denied:
+                logger.warning("An outbound request was refused by the egress guard")
+                return self._finish(_missing_answer(query), [], "egress_denied", 0, route_query(query), [], 0, diagnostics)
+            if not str(result.get("answer") or "").strip():
+                raise ApprovedAnswerUnavailable
+            if binding.verification_failed and not result.get("sources"):
+                # BookStack could not confirm the candidate pages; do not pretend nothing was found.
+                raise ApprovedAnswerUnavailable
+            return result
+
+    # Egress policy mode -------------------------------------------------
+
+    def _bind_live_page(self, page_id: int) -> bool:
+        """Bind a page to its current, policy-allowed revision: stored snapshot and live BookStack must agree."""
+        snapshot = self.store.published_snapshots([page_id]).get(page_id)
+        if snapshot is None:
+            return False
+        stored = PageDocument.model_validate_json(snapshot["page_json"])
+        if stored.page_id != page_id or not self.policy.allows(stored):
+            return False
+        live = self._live_page(page_id)
+        if live is None or not self.policy.allows(live):
+            return False
+        if (live.book_id, live.chapter_id, live.updated_at) != (stored.book_id, stored.chapter_id, stored.updated_at):
+            logger.info("Page %s changed in BookStack since indexing; excluded until reindexed", page_id)
+            return False
+        for origin in dict.fromkeys(stored.image_origin_page_ids):
+            if origin == page_id:
+                continue
+            owner = self._live_page(origin)
+            if owner is None or not self.policy.allows(owner):
+                return False
+        return True
+
+    def _live_page(self, page_id: int) -> Optional[PageDocument]:
+        try:
+            page = self.page_loader(page_id, remaining_request_seconds(3.0))
+        except RequestDeadlineExceeded:
+            raise
+        except Exception as exc:
+            logger.warning("Could not verify BookStack page %s: %s", page_id, type(exc).__name__)
+            binding = current_binding()
+            if binding is not None:
+                binding.verification_failed = True
+            return None
+        return page if page is not None and page.page_id == page_id else None
+
+    def _admit_ids(self, page_ids) -> set:
+        binding = current_binding()
+        if self.policy is None:
+            return set(page_ids)
+        if binding is None:
+            return set()
+        return binding.admit(page_ids)
+
+    def _admit_passages(self, passages: List[dict]) -> List[dict]:
+        if self.policy is None:
+            return passages
+        allowed = self._admit_ids(int(item["page_id"]) for item in passages if item.get("page_id") is not None)
+        return [item for item in passages if item.get("page_id") in allowed]
+
+    def _admit_candidates(self, candidates: List[RetrievalCandidate]) -> List[RetrievalCandidate]:
+        if self.policy is None:
+            return candidates
+        allowed = self._admit_ids(item.page_id for item in candidates)
+        return [item for item in candidates if item.page_id in allowed]
+
+    def _admit_payload(self, payload: dict) -> dict:
+        """Drop tool output from pages that are not bound before it can reach a model."""
+        if self.policy is None or not isinstance(payload, dict) or not payload.get("ok"):
+            return payload
+        if "passages" in payload:
+            payload["passages"] = self._admit_passages(list(payload.get("passages") or []))
+        if payload.get("page_id") is not None and "text" in payload:
+            if int(payload["page_id"]) not in self._admit_ids([int(payload["page_id"])]):
+                return {"ok": False, "error": "unavailable"}
+        return payload
+
+    @staticmethod
+    def _payload_page_ids(payloads: List[dict]) -> List[int]:
+        ids = []
+        for payload in payloads:
+            if not isinstance(payload, dict):
+                continue
+            if payload.get("page_id") is not None:
+                ids.append(int(payload["page_id"]))
+            ids.extend(int(item["page_id"]) for item in payload.get("passages") or [] if item.get("page_id") is not None)
+        return sorted(set(ids))
+
+    def _policy_catalog_ids(self, allowed: Optional[List[int]]) -> List[int]:
+        ids = self.store.list_page_ids(bookstack_only=True) if allowed is None else list(allowed)
+        return [
+            page_id for page_id, row in self.store.published_snapshots(ids, include_pending=True).items()
+            if self.policy.allows(PageDocument.model_validate_json(row["page_json"]))
+        ]
+
+    def _policy_current_page(self, current_page, scope: AuthorizationScope) -> Optional[dict]:
+        page_id = self._current_page_id(current_page)
+        if page_id is None or not scope.allows(page_id):
+            return None
+        state = self.store.get_page_state(page_id)
+        if state is None or state["status"] != "published" or page_id not in self._admit_ids([page_id]):
+            return None
+        return {"page_id": page_id, "title": str(state["title"] or ""), "url": str(state["url"] or ""), "is_page": True}
+
+    @staticmethod
+    def _user_history(history: Optional[List[dict]]) -> List[dict]:
+        # Assistant turns are model output and are never re-sent; user turns with a restricted marker are dropped.
+        return [
+            {"role": "user", "content": str(item.get("content") or "")}
+            for item in history or []
+            if item.get("role") == "user" and not has_marker(item.get("content") or "")
+        ]
 
     def _answer_bound(self, query, scope, current_page, history, diagnostics: bool, budget: CallBudget) -> dict:
+        if self.policy is not None:
+            if has_marker(query):
+                return self._finish(_missing_answer(query), [], "restricted", 0, route_query(query), [], 0, diagnostics)
+            history = self._user_history(history)
+            current_page = self._policy_current_page(current_page, scope)
         if self.approvals is not None:
             ids = [page_id for page_id in self.approvals.digests if scope.allows(page_id)]
             approved = self._approved_snapshots(ids)
@@ -358,6 +491,7 @@ class AdaptiveEngine:
                     "tool_select",
                     contents=[{"role": "user", "parts": [{"text": prompt}]}],
                     tools=tool_declarations,
+                    page_ids=[self._current_page_id(current_page)] if has_current_page else [],
                 )
             except BudgetExhausted:
                 return self._with_routing(
@@ -531,7 +665,9 @@ class AdaptiveEngine:
             metadata["original_query"] = original_query
         if decision["tool"] == "document_search" and self.settings.multi_query:
             metadata["judge_candidates"] = self._judge_candidate_limit()
-        return self.tools.execute(decision["tool"], decision["args"], scope, current_page=current_page, **metadata)
+        return self._admit_payload(
+            self.tools.execute(decision["tool"], decision["args"], scope, current_page=current_page, **metadata)
+        )
 
     def _judge_candidate_limit(self) -> int:
         return min(16, 2 * self.settings.max_tool_result_passages, self.settings.max_candidates)
@@ -574,13 +710,13 @@ class AdaptiveEngine:
                 search_options = {}
                 if search_tool == "document_search" and self.settings.multi_query:
                     search_options["judge_candidates"] = self._judge_candidate_limit()
-                followup = self.tools.execute(
+                followup = self._admit_payload(self.tools.execute(
                     search_tool,
                     {"query": followup_query, "limit": self.settings.max_tool_result_passages},
                     scope,
                     current_page=current_page,
                     **search_options,
-                )
+                ))
                 if followup.get("ok") and followup.get("passages"):
                     followup_step = {"name": search_tool, "payload": followup}
                     kept = [
@@ -676,6 +812,7 @@ class AdaptiveEngine:
             image_candidates = [p["chunk_id"] for p in candidates if _IMAGE_SECTION.match(p.get("heading") or "")]
             visual_chunks = self.store.structured_visual_chunks(image_candidates, self.settings.chunk_schema_version)
             candidates = [p for p in candidates if p["chunk_id"] in visual_chunks]
+        candidates = self._admit_passages(candidates)
         judgment = None
         if candidates:
             prompt = evidence_judge_prompt(
@@ -717,7 +854,9 @@ class AdaptiveEngine:
                             "Keep coverage none if the requested fact remains unsupported."
                         )
                 try:
-                    judged = self._invoke_llm(instruction, prompt, "evidence_judge")
+                    judged = self._invoke_llm(
+                        instruction, prompt, "evidence_judge", page_ids=self._payload_page_ids([{"passages": candidates}]),
+                    )
                     parsed = parse_evidence_judgment(
                         getattr(judged, "text", "") or "", allowed_ids, require_partial_support=library_search,
                     )
@@ -776,6 +915,15 @@ class AdaptiveEngine:
         routing,
         reroute_reason,
     ) -> dict:
+        if self.policy is not None:
+            payloads = [self._admit_payload(payload) for payload in payloads]
+            selected = self._admit_candidates(selected)
+            answer_pages = self._payload_page_ids(payloads)
+            page_line = re.search(r"^page_id=(\d+)$", user_prompt, re.MULTILINE)
+            if page_line:
+                answer_pages = sorted({*answer_pages, int(page_line.group(1))})
+        else:
+            answer_pages = None
         contents = [
             {"role": "user", "parts": [{"text": user_prompt}]},
             self._content_for_accepted(getattr(first, "model_content", None), calls),
@@ -832,6 +980,7 @@ class AdaptiveEngine:
                 contents=contents,
                 tools=gemini_tools(),
                 tool_config={"functionCallingConfig": {"mode": "NONE"}},
+                page_ids=answer_pages,
             )
             answer_text = getattr(second, "text", "") or ""
         except BudgetExhausted:
@@ -890,7 +1039,7 @@ class AdaptiveEngine:
         return finished
 
     def _answer_page_summary(self, query, scope, current_page, diagnostics, budget, plan):
-        summary = self.tools.execute("summarize_current_page", {}, scope, current_page=current_page)
+        summary = self._admit_payload(self.tools.execute("summarize_current_page", {}, scope, current_page=current_page))
         if not summary.get("ok") or not summary.get("text"):
             return self._finish(_missing_answer(query), [], "missing", 0, plan, [], 0, diagnostics)
         selected = [self._summary_candidate(summary)]
@@ -911,6 +1060,7 @@ class AdaptiveEngine:
                 "tool_answer",
                 contents=[{"role": "user", "parts": [{"text": prompt}]}],
                 tool_config={"functionCallingConfig": {"mode": "NONE"}},
+                page_ids=[int(summary["page_id"])],
             )
             answer = self._strip_unknown_pages(getattr(result, "text", "") or "", selected)
         except (BudgetExhausted, Exception):
@@ -1078,7 +1228,11 @@ class AdaptiveEngine:
         contents: Optional[List[Dict[str, Any]]] = None,
         tools: Optional[List[Dict[str, Any]]] = None,
         tool_config: Optional[Dict[str, Any]] = None,
+        page_ids: Optional[List[int]] = None,
     ):
+        binding = current_binding() if self.policy is not None else None
+        if binding is not None and (binding.provider_failed or binding.denied):
+            raise BudgetExhausted("provider_unavailable")
         kwargs: Dict[str, Any] = {}
         parameters = inspect.signature(self.llm).parameters
         accepts_var_kw = any(item.kind == inspect.Parameter.VAR_KEYWORD for item in parameters.values())
@@ -1088,7 +1242,21 @@ class AdaptiveEngine:
             kwargs["tools"] = tools
         if tool_config is not None and (accepts_var_kw or "tool_config" in parameters):
             kwargs["tool_config"] = tool_config
-        result = self.llm(system_instruction, user_prompt, purpose, **kwargs)
+        if page_ids is not None and (accepts_var_kw or "page_ids" in parameters):
+            kwargs["page_ids"] = sorted({int(page_id) for page_id in page_ids if page_id is not None})
+        if binding is None:
+            result = self.llm(system_instruction, user_prompt, purpose, **kwargs)
+        else:
+            try:
+                result = self.llm(system_instruction, user_prompt, purpose, **kwargs)
+            except EgressDenied:
+                binding.denied = True
+                raise
+            except (BudgetExhausted, RequestDeadlineExceeded):
+                raise
+            except Exception:
+                binding.provider_failed = True
+                raise
         self._log_usage(result)
         return result
 
@@ -1182,10 +1350,15 @@ class AdaptiveEngine:
             logger.warning("Approved evidence response was empty or blocked")
             raise ApprovedAnswerUnavailable
         history_text = self._history_block(history, current_query=query)
+        package.selected = self._admit_candidates(package.selected)
+        if self.policy is not None and not package.selected:
+            return ""
         evidence = self._evidence_block(package.selected)
         prompt = f"{history_text}\nEVIDENCE:\n{evidence}\n\nQUESTION:\n{query}"
         try:
-            result = self._invoke_llm(SYSTEM_PROMPT, prompt, "answer")
+            result = self._invoke_llm(
+                SYSTEM_PROMPT, prompt, "answer", page_ids=[item.page_id for item in package.selected],
+            )
         except BudgetExhausted:
             return ""
         except Exception:
