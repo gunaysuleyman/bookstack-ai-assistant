@@ -105,7 +105,7 @@ class GeminiEmbeddingFunction(EmbeddingFunction[Documents]):
         return self._embed(list(input), self.task_type)
 
     def embed_documents(self, texts: Sequence[str], page_ids: Sequence[int]) -> Embeddings:
-        return self._embed(list(texts), self.task_type, page_ids=list(page_ids))
+        return self._embed(list(texts), self.task_type, page_ids=_one_page_per_text(texts, page_ids))
 
     def embed_query(self, text: str) -> List[float]:
         return self._embed([text], "RETRIEVAL_QUERY", kind="embedding_query")[0]
@@ -184,6 +184,14 @@ class GeminiEmbeddingFunction(EmbeddingFunction[Documents]):
         return [_normalize(list(row.get("values") or [])) for row in rows]
 
 
+def _one_page_per_text(texts: Sequence[str], page_ids: Sequence[int]) -> List[int]:
+    """Each document text declares exactly one page; batches slice both lists together."""
+    ids = [int(page_id) for page_id in page_ids]
+    if len(ids) != len(texts):
+        raise ValueError("embed_documents needs exactly one page id per text")
+    return ids
+
+
 def _normalize(vector: List[float]) -> List[float]:
     norm = math.sqrt(sum(value * value for value in vector)) or 1.0
     return [value / norm for value in vector]
@@ -221,7 +229,7 @@ class OpenAIEmbeddingFunction(EmbeddingFunction[Documents]):
         return self._embed(list(input))
 
     def embed_documents(self, texts: Sequence[str], page_ids: Sequence[int]) -> Embeddings:
-        return self._embed(list(texts), page_ids=list(page_ids))
+        return self._embed(list(texts), page_ids=_one_page_per_text(texts, page_ids))
 
     def embed_query(self, text: str) -> List[float]:
         return self._embed([text], kind="embedding_query")[0]
