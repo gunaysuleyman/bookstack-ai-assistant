@@ -28,3 +28,7 @@ Only the RAG container changes. BookStack (image sha256:b78cfdc…), MariaDB con
 8. Rollback: `up -d --no-deps rag_service` with the previous overlay `compose.1da57e5.yml` (manifest mode, old state dir).
 
 Later (defence in depth, separate approval): dedicated Internal_ai BookStack API token without view on book 20 for ingest.
+Token requirement: the denylist fails closed when a denied book, chapter or page id is not visible to the ingest
+token (no egress, /ready 503 with egress_policy.denylist.status=incomplete). The ingest token must therefore be able
+to read restricted entities' metadata; production keeps the current Admin-level token. An Internal_ai token without
+view on book 20 would keep egress off until the denylist gets another source of restricted names.

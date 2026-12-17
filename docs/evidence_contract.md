@@ -70,6 +70,9 @@ boundary (`adaptive/egress_policy.py`):
    re-verifies each declared page live before it is sent.
 10. A refused ingest step holds the page back: nothing of it is embedded or
     published.
+11. A page that includes ({{@id}}) a restricted, missing or unreadable page is
+    not indexed; included pages are re-verified live and must be in the
+    user's scope.
 
 ## Automated regression gate
 
