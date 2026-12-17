@@ -8,9 +8,9 @@ from typing import List, Dict, Any, Optional
 from adaptive.contracts import VisualPassage
 
 class HTMLCleaner:
-    def __init__(self):
+    def __init__(self, ignore_links: bool = False):
         self.h2t = html2text.HTML2Text()
-        self.h2t.ignore_links = False
+        self.h2t.ignore_links = ignore_links
         self.h2t.ignore_images = True
         self.h2t.ignore_tables = False
         self.h2t.body_width = 0

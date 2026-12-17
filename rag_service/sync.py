@@ -5,8 +5,9 @@ import httpx
 from typing import Dict, Any, List, Optional
 from urllib.parse import urlparse
 from adaptive.contracts import ImageOrigin, PageDocument, SyncError
-from adaptive.internal_links import LinkRewriter, LinkTarget
-from adaptive.egress_policy import EgressBinding, EgressPolicy, bind_egress, current_binding
+from adaptive.internal_links import LinkRewriter, LinkTarget, bookstack_hosts, sanitize_text
+from adaptive.denylist import RestrictedSet
+from adaptive.egress_policy import EgressBinding, EgressDenied, EgressPolicy, active_guard, bind_egress, current_binding
 from adaptive.revision_approval import RevisionApprovals, has_restricted_marker
 from html_cleaner import HTMLCleaner
 from rag_engine import RAGEngine
@@ -15,6 +16,10 @@ from image_processor import ImageProcessor
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("BookStackSync")
 _IMAGE_VARIANT = re.compile(r"/(?:scaled-\d+-\d*|thumbs-\d+-\d+)/")
+
+
+def _int(value) -> int:
+    return value if type(value) is int else 0
 
 
 class BookStackSync:
@@ -30,7 +35,9 @@ class BookStackSync:
         self.external_url = os.getenv("BOOKSTACK_EXTERNAL_URL", "http://localhost:6875").rstrip("/")
         self.token_id = os.getenv("BOOKSTACK_TOKEN_ID", "")
         self.token_secret = os.getenv("BOOKSTACK_TOKEN_SECRET", "")
-        self.cleaner = HTMLCleaner()
+        # Policy mode never emits a link target into page text.
+        self.cleaner = HTMLCleaner(ignore_links=policy is not None)
+        self.hosts = bookstack_hosts()
         self.rag_engine = rag_engine
         self.approvals = approvals
         self.policy = policy
@@ -206,7 +213,7 @@ class BookStackSync:
                 updated_at=str(page_data.get("updated_at") or ""),
             )
             return page if self.approvals is None or self.approvals.allows(page) else None
-        except SyncError:
+        except (SyncError, EgressDenied):
             raise
         except Exception as exc:
             logger.error(f"Error syncing page ID {page_id}: {exc}")
@@ -232,23 +239,35 @@ class BookStackSync:
         self, page_id: int, page_data: Dict[str, Any], html_content: str, with_images: bool,
         resolve_links: bool = False,
     ) -> Optional[PageDocument]:
+        """Policy mode builds page text from BookStack's rendered HTML only, never from raw markdown.
+
+        For a page that is being indexed (``resolve_links``) every link is resolved and its text allowlisted,
+        image alt text and descriptions are sanitised, and any refusal by the egress guard propagates.
+        """
         raw_markdown = page_data.get("markdown", "")
-        has_markdown = isinstance(raw_markdown, str) and bool(raw_markdown.strip())
-        if has_restricted_marker(str(html_content or "")) or (has_markdown and has_restricted_marker(raw_markdown)):
+        if has_restricted_marker(str(html_content or "")) or (
+            isinstance(raw_markdown, str) and has_restricted_marker(raw_markdown)
+        ):
             logger.info("Page %s is restricted by the egress policy (marker); it will not be indexed", page_id)
             return None
+        located = self.policy.location_restriction(
+            int(page_id), int(page_data.get("book_id") or 0), int(page_data.get("chapter_id") or 0),
+        )
+        if located is not None:
+            self._note_restricted(page_id, page_data)
+            logger.info("Page %s is restricted by the egress policy (%s); it will not be indexed", page_id, located)
+            return None
         rewriter = None
-        if resolve_links:
-            # Links into BookStack lose their URL; links to restricted or unknown entities lose their text too.
-            rewriter = LinkRewriter(self._link_decider(page_id))
+        if resolve_links or with_images:
+            # Links into BookStack lose their URL; any link not to an external host or an allowed page loses its text.
+            rewriter = LinkRewriter(self._link_decider(page_id), self._page_base_url(page_id, page_data), self.hosts)
             html_content = rewriter.html(html_content)
-            if has_markdown:
-                raw_markdown = rewriter.markdown(raw_markdown)
+            page_data = {**page_data, "tags_str": sanitize_text(str(page_data.get("tags_str") or ""), self.hosts)}
 
         def clean(markdown: str) -> str:
-            return rewriter.bare(markdown) if rewriter is not None else markdown
+            return sanitize_text(markdown, self.hosts) if rewriter is not None else markdown
 
-        text_markdown = raw_markdown.strip() if has_markdown else clean(self.cleaner.clean_to_markdown(html_content))
+        text_markdown = clean(self.cleaner.clean_to_markdown(html_content))
         linked = self._linked_refs(rewriter, page_id)
         if linked is None:
             return None
@@ -259,10 +278,11 @@ class BookStackSync:
             return None
         if not with_images or self.image_processor is None or not html_content:
             return text_page
-        binding = EgressBinding(recheck=self._recheck_for_ingest)
+        binding = EgressBinding(recheck=self._ingest_rechecker(text_page))
         binding.grant([text_page])
         origins_by_src: Dict[str, List[int]] = {}
         with bind_egress(binding):
+            # EgressDenied is not caught: a refused vision call holds the whole page back.
             descriptions = self.image_processor.process_page_images(
                 page_id=page_id, html_content=html_content, auth_headers=self._get_headers(),
                 origins_out=origins_by_src,
@@ -282,11 +302,14 @@ class BookStackSync:
             origins.append(ImageOrigin(
                 page_id=owner.page_id, book_id=owner.book_id, chapter_id=owner.chapter_id, updated_at=owner.updated_at,
             ))
-        visuals = self.cleaner.visual_passages(html_content, descriptions)
+        visuals = [
+            visual.model_copy(update={"label": clean(visual.label), "description": clean(visual.description)})
+            for visual in self.cleaner.visual_passages(html_content, descriptions)
+        ]
         page = self._policy_document(
             page_id, page_data,
             clean(self.cleaner.clean_to_markdown(html_content, image_descriptions=descriptions)),
-            text_markdown=clean(self.cleaner.clean_to_markdown(html_content)) if visuals else None,
+            text_markdown=text_markdown if visuals else None,
             visuals=visuals,
             image_origins=origins,
             linked_pages=linked,
@@ -295,6 +318,44 @@ class BookStackSync:
             logger.warning("Page %s image descriptions failed the egress policy; indexing text only", page_id)
             return text_page
         return page
+
+    def _page_base_url(self, page_id: int, page_data: Dict[str, Any]) -> str:
+        """The page's own URL in BookStack: relative links on it resolve against this."""
+        slug, book_slug = str(page_data.get("slug") or ""), str(page_data.get("book_slug") or "")
+        if slug and book_slug:
+            return f"{self.external_url}/books/{book_slug}/page/{slug}"
+        return f"{self.external_url}/link/{int(page_id)}"
+
+    def _note_restricted(self, page_id: int, page_data: Dict[str, Any]) -> None:
+        """A page found in a denied place joins the guard's denylist at once (before the next full refresh)."""
+        guard = active_guard()
+        if guard is None:
+            return
+        guard.denylist.add(
+            names=[str(page_data.get("name") or "")], slugs=[str(page_data.get("slug") or "")], page_ids=[int(page_id)],
+        )
+
+    def _ingest_rechecker(self, text_page: PageDocument):
+        """Live re-check before each vision call: the page (and image owners) must load, be allowed and unchanged."""
+
+        def recheck(page_id: int) -> Optional[PageDocument]:
+            binding = current_binding()
+            expected = text_page if page_id == text_page.page_id else (
+                (binding.cache.get("owners") or {}).get(page_id) if binding is not None else None
+            )
+            if expected is None:
+                return None
+            try:
+                live = self.load_page(page_id, 10.0, with_images=False)
+            except SyncError:
+                return None
+            if live is None or not self.policy.allows(live) or (live.book_id, live.chapter_id, live.updated_at) != (
+                expected.book_id, expected.chapter_id, expected.updated_at,
+            ):
+                return None
+            return live
+
+        return recheck
 
     def _image_origin(self, src: str, page_id: int) -> Optional[List[int]]:
         """Pages whose policy must allow an image before its bytes go to a vision provider.
@@ -332,13 +393,6 @@ class BookStackSync:
             return [int(page_id)]
         return None
 
-    def _recheck_for_ingest(self, page_id: int) -> Optional[PageDocument]:
-        """Live re-check before a vision retry or fallback model: the page must still load and be allowed."""
-        try:
-            return self.load_page(page_id, 10.0, with_images=False)
-        except SyncError:
-            return None
-
     # Internal links ----------------------------------------------------------------------------------------------
 
     def _linked_refs(self, rewriter: Optional["LinkRewriter"], page_id: int) -> Optional[List[ImageOrigin]]:
@@ -358,7 +412,7 @@ class BookStackSync:
         return refs
 
     def _link_decider(self, page_id: int):
-        """Resolve an internal link: the allowed page id whose text may stay, the container id if allowed, or None."""
+        """Resolve a link to a page (by id, by slug, or an attachment's page): the allowed page id, or None."""
         pages: Dict[int, Optional[PageDocument]] = {}
 
         def page_allowed(target_id: Optional[int]) -> Optional[int]:
@@ -385,32 +439,14 @@ class BookStackSync:
                     return page_allowed(self._attachment_owner(target.key[0]))
                 if target.kind == "page_slug":
                     return page_allowed(self._slug_id("pages", target.key[1], target.key[0]))
-                if target.kind == "chapter_slug":
-                    chapter = self._entity("chapters", self._slug_id("chapters", target.key[1], target.key[0]))
-                    if chapter is None or self.policy.container_restriction(
-                        int(chapter.get("book_id") or 0), int(chapter.get("id") or 0),
-                    ) or has_restricted_marker(str(chapter.get("name") or "")):
-                        return None
-                    return self._book_allowed(int(chapter.get("book_id") or 0))
-                if target.kind == "book_slug":
-                    return self._book_allowed(self._slug_id("books", target.key[0]))
-                if target.kind == "shelf_slug":
-                    shelf = self._entity("shelves", self._slug_id("shelves", target.key[0]))
-                    if shelf is None or has_restricted_marker(str(shelf.get("name") or "")):
-                        return None
-                    return int(shelf["id"])
+            except EgressDenied:
+                raise
             except Exception as exc:
                 logger.warning("Could not resolve an internal link on page %s: %s", page_id, type(exc).__name__)
             return None
 
         decide.targets = {}
         return decide
-
-    def _book_allowed(self, book_id: Optional[int]) -> Optional[int]:
-        book = self._entity("books", book_id)
-        if book is None or self.policy.container_restriction(int(book["id"])) or has_restricted_marker(str(book.get("name") or "")):
-            return None
-        return int(book["id"])
 
     def _entity(self, kind: str, entity_id: Optional[int]) -> Optional[dict]:
         if not entity_id:
@@ -553,6 +589,63 @@ class BookStackSync:
             },
             "shelves": {str(row.get("name") or "") for row in shelves},
         }
+
+    def restricted_identifiers(self, timeout: float = 30.0) -> RestrictedSet:
+        """Ids, slugs and names of everything the policy restricts, from one listing per entity type.
+
+        Restricted: denied books; chapters denied or in a denied book; pages denied or in a denied book or chapter;
+        attachments uploaded to those pages (names). Names and slugs of everything else are returned as allowed, so
+        the denylist can skip identifiers an allowed entity shares.
+        """
+        self._require_credentials()
+        policy = self.policy
+        try:
+            with httpx.Client(timeout=timeout) as client:
+                pages = self._list_entities("pages", client)
+                books = self._list_entities("books", client)
+                chapters = self._list_entities("chapters", client)
+                shelves = self._list_entities("shelves", client)
+                attachments = self._list_entities("attachments", client)
+        except SyncError:
+            raise
+        except Exception as exc:
+            raise SyncError(f"Could not list the BookStack catalog: {exc}") from exc
+        restricted = RestrictedSet(page_ids=set(policy.page_ids))
+
+        def file(row: dict, denied: bool) -> None:
+            names, slugs = (restricted.names, restricted.slugs) if denied else (
+                restricted.allowed_names, restricted.allowed_slugs,
+            )
+            if row.get("name"):
+                names.add(str(row["name"]))
+            if row.get("slug"):
+                slugs.add(str(row["slug"]))
+
+        denied_books = set(policy.book_ids)
+        for book in books:
+            file(book, _int(book.get("id")) in denied_books)
+        denied_chapters = set(policy.chapter_ids)
+        for chapter in chapters:
+            denied = _int(chapter.get("id")) in denied_chapters or _int(chapter.get("book_id")) in denied_books
+            if denied:
+                denied_chapters.add(_int(chapter.get("id")))
+            file(chapter, denied)
+        denied_pages = set(policy.page_ids)
+        for page in pages:
+            denied = (
+                _int(page.get("id")) in policy.page_ids or _int(page.get("book_id")) in denied_books
+                or _int(page.get("chapter_id")) in denied_chapters
+            )
+            if denied:
+                denied_pages.add(_int(page.get("id")))
+            file(page, denied)
+        for shelf in shelves:
+            file(shelf, False)
+        for attachment in attachments:
+            if _int(attachment.get("uploaded_to")) in denied_pages and attachment.get("name"):
+                restricted.names.add(str(attachment["name"]))
+        restricted.page_ids |= {page_id for page_id in denied_pages if page_id > 0}
+        return restricted
 
     def index_loaded_page(self, page: PageDocument) -> None:
         page_data = {
