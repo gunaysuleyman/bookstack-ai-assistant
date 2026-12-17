@@ -54,6 +54,13 @@ boundary (`adaptive/egress_policy.py`):
 4. Conversation history sent to a model contains user turns only. The client's
    page title is ignored; titles and URLs come from the index.
 5. A provider failure ends the request with HTTP 503, never an empty answer.
+   When no bound evidence remains, the answer says so in a normal response.
+6. A bound page carries its book and chapter; the guard re-checks them and
+   refuses book or chapter ids in a request that no declared page belongs to.
+   Catalog output is document content: it is verified against live BookStack
+   listings for the request and declares the pages behind it.
+7. Without a configured protection mode the guard refuses every provider
+   request.
 
 ## Automated regression gate
 
