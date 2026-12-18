@@ -130,7 +130,7 @@ That run measures a synthetic corpus and sequential searches, not real BookStack
 
 ## Repository map
 
-- `widget/bookstack_ai_widget.html` — BookStack theme widget, open-page context, and client-side conversation history.
+- `widget/bookstack_ai_widget.html` — BookStack theme widget, open-page context, and client-side conversation history. The widget interface is English only, marked Beta, and shows an "AI can make mistakes" notice under the input. While waiting for an answer it shows an animated status (a looping gradient mark with rotating steps such as "Searching your documents"); the steps are timed, not live progress, and the animation is static when the user prefers reduced motion. Answers still follow the language of the question.
 - `rag_service/main.py` — FastAPI endpoints, authorization, job intake, and mode selection.
 - `rag_service/rag_engine.py` — legacy retrieval and answer path.
 - `rag_service/adaptive/` — indexing, hybrid search, tools, evidence checks, providers, queue, and state store.

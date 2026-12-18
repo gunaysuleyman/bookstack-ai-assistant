@@ -411,94 +411,116 @@
     text-decoration: underline;
   }
 
-  /* Dynamic Loading Animation (Spinning Ring + Shimmer Text + Bouncing Dots) */
-  .ai-loading-container {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 4px 0;
+  /* Thinking indicator: a neon infinity loop with a travelling highlight and a shimmering status line */
+  .ai-msg-thinking {
+    background: #0b1020;
+    border-color: #1e1b4b;
+    box-shadow: 0 4px 18px rgba(79, 70, 229, 0.25);
   }
 
-  .ai-loading-text {
+  .ai-thinking {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 2px 2px;
+  }
+
+  .ai-thinking-loop {
+    width: 66px;
+    height: 30px;
+    flex: none;
+    overflow: visible;
+    filter: drop-shadow(0 0 4px rgba(56, 189, 248, 0.55)) drop-shadow(0 0 8px rgba(217, 70, 239, 0.35));
+    animation: aiLoopBreathe 2.4s ease-in-out infinite;
+  }
+
+  .ai-thinking-loop .ai-loop-base {
+    fill: none;
+    stroke-width: 4;
+    stroke-linecap: round;
+    opacity: 0.35;
+  }
+
+  .ai-thinking-loop .ai-loop-glow {
+    fill: none;
+    stroke-width: 4.5;
+    stroke-linecap: round;
+    stroke-dasharray: 46 154;
+    animation: aiLoopTravel 1.6s linear infinite;
+  }
+
+  @keyframes aiLoopTravel {
+    from { stroke-dashoffset: 200; }
+    to { stroke-dashoffset: 0; }
+  }
+
+  @keyframes aiLoopBreathe {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.06); }
+  }
+
+  .ai-thinking-status {
     font-size: 13px;
     font-weight: 600;
-    background: linear-gradient(90deg, #0284c7 0%, #4f46e5 50%, #8b5cf6 100%);
-    background-size: 200% auto;
+    letter-spacing: 0.01em;
+    background: linear-gradient(90deg, #94a3b8 0%, #94a3b8 35%, #67e8f9 45%, #c4b5fd 52%, #f0abfc 58%, #94a3b8 68%, #94a3b8 100%);
+    background-size: 250% auto;
     color: transparent;
     -webkit-background-clip: text;
     background-clip: text;
-    animation: shimmerGradient 2s linear infinite;
-    display: flex;
-    align-items: center;
-    gap: 8px;
+    animation: aiStatusShimmer 2.2s linear infinite;
+    transition: opacity 0.25s ease;
   }
 
-  @keyframes shimmerGradient {
-    to {
-      background-position: 200% center;
+  .ai-thinking-status.ai-fading {
+    opacity: 0;
+  }
+
+  @keyframes aiStatusShimmer {
+    from { background-position: 100% center; }
+    to { background-position: -150% center; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ai-thinking-loop,
+    .ai-thinking-loop .ai-loop-glow,
+    .ai-thinking-status {
+      animation: none;
+    }
+
+    .ai-thinking-loop .ai-loop-glow {
+      stroke-dasharray: none;
+      opacity: 0.9;
+    }
+
+    .ai-thinking-status {
+      color: #c4b5fd;
+      background: none;
     }
   }
 
-  .ai-spinner-ring {
-    display: inline-block !important;
-    width: 16px !important;
-    height: 16px !important;
-    border: 3px solid rgba(79, 70, 229, 0.2) !important;
-    border-top-color: #4f46e5 !important;
-    border-radius: 50% !important;
-    animation: spinRing 0.75s linear infinite !important;
+  /* Beta badge and the notice under the input */
+  .ai-beta-badge {
+    display: inline-block;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.22);
+    border: 1px solid rgba(255, 255, 255, 0.45);
+    color: #ffffff;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    line-height: 1.4;
   }
 
-  @keyframes spinRing {
-    0% {
-      transform: rotate(0deg);
-    }
-
-    100% {
-      transform: rotate(360deg);
-    }
-  }
-
-  .ai-typing-indicator {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    padding-left: 24px;
-  }
-
-  .ai-typing-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: linear-gradient(135deg, #0284c7, #4f46e5);
-    animation: typingBounce 1.4s infinite ease-in-out both;
-  }
-
-  .ai-typing-dot:nth-child(1) {
-    animation-delay: -0.32s;
-  }
-
-  .ai-typing-dot:nth-child(2) {
-    animation-delay: -0.16s;
-  }
-
-  .ai-typing-dot:nth-child(3) {
-    animation-delay: 0s;
-  }
-
-  @keyframes typingBounce {
-
-    0%,
-    80%,
-    100% {
-      transform: scale(0.3);
-      opacity: 0.3;
-    }
-
-    40% {
-      transform: scale(1.1);
-      opacity: 1;
-    }
+  .ai-chat-disclaimer {
+    padding: 0 14px 10px;
+    background: #ffffff;
+    color: #64748b;
+    font-size: 11px;
+    line-height: 1.4;
+    text-align: center;
   }
 
   /* Chat Input Area */
@@ -557,23 +579,25 @@
     const SERVER_ACTIVE_PAGE = {!! json_encode($activePageData) !!};
 
     // i18n:start
-    // User-facing texts follow the BookStack UI language (<html lang>), then the browser language; English by default.
+    // The widget is English only.
     const WIDGET_TEXTS = {
       en: {
         fab: "✨ Ask AI & Summarize",
         title: "✨ BookStack AI Assistant",
+        beta: "Beta",
         newChat: "🔄 New Chat",
         newChatTitle: "Start New Chat",
         close: "Close",
         activePage: "📄 Active Page: ...",
         summarize: "⚡ Summarize",
-        greeting: "Hello! Ask a question in any language or request a summary of your BookStack documentation. I will search the pages you can access.",
+        greeting: "Hello! Ask me anything about the BookStack pages you can access, or ask for a summary of a page.",
         reset: "Chat session has been reset. How can I help you with your BookStack documentation today?",
         placeholder: "Ask a question...",
         send: "Send",
+        disclaimer: "AI can make mistakes. Check important information in the cited pages.",
         loginTitle: "Authentication Required:",
         loginBody: "Please log in to your BookStack account to use the AI Assistant.",
-        loading: "Searching active page & documentation...",
+        thinking: ["Thinking", "Searching your documents", "Reading the relevant pages", "Checking the details", "Writing the answer"],
         auth: "Your session or permissions could not be verified. Please refresh the page and try again.",
         unavailable: "The assistant cannot answer right now. Please try again in a few seconds.",
         timeout: "The response took too long. Please try again.",
@@ -586,62 +610,19 @@
         lengthBody: "This conversation has reached an extended length ({count} questions). To ensure the highest speed, accuracy, and topic focus, starting a new chat session is recommended.",
         startNewChat: "🔄 Start New Chat",
         summarizePrompt: "Summarize the active page and list its key steps"
-      },
-      tr: {
-        fab: "✨ Yapay Zekâya Sor & Özetle",
-        title: "✨ BookStack Yapay Zekâ Asistanı",
-        newChat: "🔄 Yeni Sohbet",
-        newChatTitle: "Yeni sohbet başlat",
-        close: "Kapat",
-        activePage: "📄 Açık Sayfa: ...",
-        summarize: "⚡ Özetle",
-        greeting: "Merhaba! Herhangi bir dilde soru sorabilir ya da BookStack belgelerinizin özetini isteyebilirsiniz. Erişebildiğiniz sayfalarda arama yaparım.",
-        reset: "Sohbet sıfırlandı. BookStack belgelerinizle ilgili bugün nasıl yardımcı olabilirim?",
-        placeholder: "Bir soru sorun...",
-        send: "Gönder",
-        loginTitle: "Giriş Gerekli:",
-        loginBody: "Yapay zekâ asistanını kullanmak için lütfen BookStack hesabınıza giriş yapın.",
-        loading: "Açık sayfa ve belgeler aranıyor...",
-        auth: "Oturum veya yetki doğrulanamadı. Sayfayı yenileyip tekrar deneyin.",
-        unavailable: "Asistan şu anda yanıt veremiyor. Birkaç saniye sonra tekrar deneyin.",
-        timeout: "Yanıt süresi doldu. Lütfen tekrar deneyin.",
-        serviceError: "Hizmet hatası ({status}). Lütfen tekrar deneyin.",
-        network: "Asistana ulaşılamadı. Bağlantınızı kontrol edip tekrar deneyin.",
-        noAnswer: "Yanıt alınamadı. Lütfen sorunuzu farklı bir şekilde sormayı deneyin.",
-        sources: "📌 Kaynak Makaleler:",
-        article: "Makale",
-        lengthTitle: "Sohbet Uzunluğu Bildirimi",
-        lengthBody: "Bu sohbet uzun bir noktaya ulaştı ({count} soru). En iyi hız, doğruluk ve konu odağı için yeni bir sohbet başlatmanız önerilir.",
-        startNewChat: "🔄 Yeni Sohbet Başlat",
-        summarizePrompt: "Açık sayfayı özetle ve temel adımlarını listele"
       }
     };
-
-    function widgetLanguage(htmlLang, navigatorLang) {
-      const candidates = [htmlLang, navigatorLang];
-      for (let index = 0; index < candidates.length; index++) {
-        const code = String(candidates[index] || "").trim().toLowerCase().split(/[-_]/)[0];
-        if (code) return Object.prototype.hasOwnProperty.call(WIDGET_TEXTS, code) ? code : "en";
-      }
-      return "en";
-    }
     // i18n:end
 
-    const UI_LANG = widgetLanguage(
-      document.documentElement ? document.documentElement.lang : "",
-      typeof navigator !== "undefined" ? navigator.language : ""
-    );
-
     function t(key, vars) {
-      const table = WIDGET_TEXTS[UI_LANG] || WIDGET_TEXTS.en;
-      let text = Object.prototype.hasOwnProperty.call(table, key) ? table[key] : WIDGET_TEXTS.en[key];
+      let text = WIDGET_TEXTS.en[key];
       Object.keys(vars || {}).forEach(function (name) {
         text = text.split("{" + name + "}").join(String(vars[name]));
       });
       return text;
     }
 
-    // A 503 body may carry the server's message in the user's language; show it instead of the generic text.
+    // A 503 body may carry the server's own message; show it instead of the generic text.
     async function serverMessage(response, fallback) {
       try {
         const data = await response.json();
@@ -650,6 +631,52 @@
         return fallback;
       }
       return fallback;
+    }
+
+    // Thinking indicator ----------------------------------------------------------------------------------------
+    let thinkingSeq = 0;
+
+    function startThinking(container) {
+      const id = "ai-loop-grad-" + (++thinkingSeq);
+      const loop = "M 20 20 C 20 9 34 9 50 20 C 66 31 80 31 80 20 C 80 9 66 9 50 20 C 34 31 20 31 20 20 Z";
+      container.classList.add("ai-msg-thinking");
+      container.innerHTML = `
+        <div class="ai-thinking" role="status" aria-live="polite">
+          <svg class="ai-thinking-loop" viewBox="10 4 80 32" aria-hidden="true" focusable="false">
+            <defs>
+              <linearGradient id="${id}" x1="10" y1="20" x2="90" y2="20" gradientUnits="userSpaceOnUse">
+                <stop offset="0" stop-color="#22d3ee"></stop>
+                <stop offset="0.5" stop-color="#6366f1"></stop>
+                <stop offset="1" stop-color="#d946ef"></stop>
+                <animateTransform attributeName="gradientTransform" type="rotate" from="0 50 20" to="360 50 20" dur="4s" repeatCount="indefinite"></animateTransform>
+              </linearGradient>
+            </defs>
+            <path class="ai-loop-base" d="${loop}" stroke="url(#${id})"></path>
+            <path class="ai-loop-glow" d="${loop}" stroke="url(#${id})" pathLength="200"></path>
+          </svg>
+          <span class="ai-thinking-status"></span>
+        </div>
+      `;
+      const status = container.querySelector(".ai-thinking-status");
+      const steps = t("thinking");
+      let index = 0;
+      status.textContent = steps[0] + "…";
+      const timer = setInterval(function () {
+        if (index >= steps.length - 1) return;
+        index++;
+        status.classList.add("ai-fading");
+        setTimeout(function () {
+          status.textContent = steps[index] + "…";
+          status.classList.remove("ai-fading");
+        }, 250);
+      }, 2600);
+      return { container: container, timer: timer };
+    }
+
+    function stopThinking(handle) {
+      if (!handle) return;
+      clearInterval(handle.timer);
+      handle.container.classList.remove("ai-msg-thinking");
     }
 
     function injectWidgetDOM() {
@@ -661,7 +688,7 @@
         </div>
         <div id="ai-chat-panel">
           <div class="ai-chat-header">
-            <h4 class="ai-chat-header-title">${escapeHtml(t("title"))}</h4>
+            <h4 class="ai-chat-header-title">${escapeHtml(t("title"))} <span class="ai-beta-badge">${escapeHtml(t("beta"))}</span></h4>
             <div class="ai-chat-header-actions">
               <button class="ai-chat-btn-action ai-chat-btn-reset" id="ai-chat-reset-btn" type="button" title="${escapeHtml(t("newChatTitle"))}">${escapeHtml(t("newChat"))}</button>
               <button class="ai-chat-btn-action" id="ai-chat-close-btn" type="button" title="${escapeHtml(t("close"))}">&times;</button>
@@ -680,6 +707,7 @@
             <input type="text" id="ai-chat-input" placeholder="${escapeHtml(t("placeholder"))}" />
             <button id="ai-chat-send-btn" type="button">${escapeHtml(t("send"))}</button>
           </div>
+          <div class="ai-chat-disclaimer">${escapeHtml(t("disclaimer"))}</div>
         </div>
       `;
 
@@ -1101,21 +1129,7 @@
           return;
         }
 
-        const loadingText = escapeHtml(t("loading"));
-
-        loadingMsg.innerHTML = `
-          <div class="ai-loading-container">
-            <div class="ai-loading-text">
-              <span class="ai-spinner-ring"></span>
-              <span>${loadingText}</span>
-            </div>
-            <div class="ai-typing-indicator">
-              <div class="ai-typing-dot"></div>
-              <div class="ai-typing-dot"></div>
-              <div class="ai-typing-dot"></div>
-            </div>
-          </div>
-        `;
+        const thinking = startThinking(loadingMsg);
         msgArea.appendChild(loadingMsg);
         msgArea.scrollTop = msgArea.scrollHeight;
 
@@ -1152,6 +1166,7 @@
 
           const data = await response.json();
           const answerText = typeof data.answer === "string" ? data.answer.trim() : "";
+          stopThinking(thinking);
           loadingMsg.innerHTML = parseMarkdownToHTML(answerText || t("noAnswer"));
 
           if (answerText) {
@@ -1211,12 +1226,14 @@
         } catch (err) {
           chatHistory.pop(); // Remove pending user message on error
           sessionTurnCount = Math.max(0, sessionTurnCount - 1);
+          stopThinking(thinking);
           const warning = document.createElement("span");
           warning.style.color = "#ef4444";
           const message = err instanceof TypeError ? t("network") : ((err && err.message) || t("unavailable"));
           warning.textContent = `⚠️ ${message}`;
           loadingMsg.replaceChildren(warning);
         } finally {
+          stopThinking(thinking);
           sendBtn.disabled = false;
           msgArea.scrollTop = msgArea.scrollHeight;
         }
