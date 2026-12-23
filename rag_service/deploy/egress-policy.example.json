@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "require_ai_tag": true,
   "comment": "Content in these BookStack books, chapters or pages never reaches an external provider. Production: book 20 is PISA 2029.",
   "deny": {
     "book_ids": [20],

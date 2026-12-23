@@ -116,6 +116,8 @@ class PageDocument(BaseModel):
     chapter_name: str = "General Chapter"
     shelf_names: List[str] = Field(default_factory=list)
     tags_str: str = ""
+    # What the AI tags of the page, its chapter and its book decide (policy mode); None: read before the rule existed.
+    ai_allowed: Optional[bool] = None
     url: str = ""
     updated_at: str = ""
     generation: int = 0

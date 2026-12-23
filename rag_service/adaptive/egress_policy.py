@@ -2,7 +2,8 @@
 
 Policy mode (``RAG_EGRESS_POLICY_FILE``) lets BookStack content reach external LLM, embedding and vision
 providers unless it is restricted. A page is restricted when its page, chapter or book id is denied, when its
-book cannot be resolved, or when any of its texts carries a restricted marker.
+book cannot be resolved, when any of its texts carries a restricted marker, or (``require_ai_tag``) when no
+``AI: true`` tag on the page, its chapter or its book lets it in.
 
 The provider clients call :func:`authorize_outbound` immediately before every HTTP request (including retries
 and fallback models). The installed :class:`EgressGuard` checks the exact request body and the page ids the
@@ -104,6 +105,7 @@ class EgressPolicy:
     chapter_ids: frozenset
     page_ids: frozenset
     source: str = ""
+    require_ai_tag: bool = False
 
     @classmethod
     def load(cls, path: str) -> "EgressPolicy":
@@ -111,16 +113,22 @@ class EgressPolicy:
             data = json.loads(Path(path).read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise EgressConfigError(f"Egress policy file cannot be read: {path}") from exc
-        if not isinstance(data, dict) or data.get("version") != 1 or set(data) - {"version", "deny", "comment"}:
+        if not isinstance(data, dict) or data.get("version") != 1 or set(data) - {
+            "version", "deny", "comment", "require_ai_tag",
+        }:
             raise EgressConfigError("Egress policy must be an object with version 1 and a deny section")
         deny = data.get("deny")
         if not isinstance(deny, dict) or set(deny) - {"book_ids", "chapter_ids", "page_ids"}:
             raise EgressConfigError("Egress policy deny section accepts book_ids, chapter_ids and page_ids")
+        require_ai_tag = data.get("require_ai_tag", False)
+        if not isinstance(require_ai_tag, bool):
+            raise EgressConfigError("Egress policy field require_ai_tag must be true or false")
         policy = cls(
             book_ids=_id_set(deny.get("book_ids"), "book_ids"),
             chapter_ids=_id_set(deny.get("chapter_ids"), "chapter_ids"),
             page_ids=_id_set(deny.get("page_ids"), "page_ids"),
             source=str(path),
+            require_ai_tag=require_ai_tag,
         )
         if not (policy.book_ids or policy.chapter_ids or policy.page_ids):
             raise EgressConfigError("Egress policy must deny at least one book, chapter or page")
@@ -144,6 +152,8 @@ class EgressPolicy:
         reason = self.location_restriction(page.page_id, page.book_id, page.chapter_id)
         if reason is not None:
             return reason
+        if self.require_ai_tag and page.ai_allowed is not True:
+            return "no_ai_tag"
         if any(
             self.location_restriction(origin.page_id, origin.book_id, origin.chapter_id) is not None
             for origin in page.image_origins
@@ -172,6 +182,7 @@ class EgressPolicy:
             "denied_book_ids": len(self.book_ids),
             "denied_chapter_ids": len(self.chapter_ids),
             "denied_page_ids": len(self.page_ids),
+            "require_ai_tag": self.require_ai_tag,
         }
 
 

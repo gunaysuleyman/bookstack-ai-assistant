@@ -30,6 +30,8 @@ def metadata_hash(page: PageDocument) -> str:
         "tags_str": page.tags_str,
         "url": page.url,
     }
+    if page.ai_allowed is not None:
+        payload["ai_allowed"] = page.ai_allowed
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 

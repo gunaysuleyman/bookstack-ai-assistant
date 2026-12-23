@@ -38,6 +38,32 @@ Politika dosyası konteynerde okunabilir bir JSON dosyasıdır (örnek: `rag_ser
 
 Bir sayfa şu durumlarda kısıtlıdır ve hiçbir dış sağlayıcıya (LLM, embedding, görsel) gitmez: sayfa, bölüm veya kitap kimliği listede; kitabı çözülemiyor; ad, kitap adı, bölüm adı, raf adları, etiketler, metin veya görsel açıklamaları `2029`, `PISA 2029` ya da `FR-ZZ` işaretini taşıyor. Kısıtlı sayfa indekslenmez; tüm parça, vektör, katalog ve görsel açıklama kayıtları silinir.
 
+#### `AI` etiketi (`require_ai_tag`)
+
+Politika dosyasında `"require_ai_tag": true` varsa asistana yalnız `AI: true` etiketli sayfalar girer. Alan yoksa veya `false` ise etiketler hiçbir şeyi değiştirmez.
+
+- Etiket sayfaya, bölüme veya kitaba konur. En yakın etiket geçerlidir: önce sayfanın kendi etiketi, sonra bölümünki, sonra kitabınki.
+- Etiketin adı `AI`, değeri `true` veya `false` olur; büyük/küçük harf fark etmez. Hiçbir yerde etiket yoksa, değer başka bir şeyse, aynı yerde iki etiket çelişiyorsa veya etiketler okunamıyorsa sayfa girmez.
+- Girmeyen sayfanın metni, görselleri ve bağlantı adı dış sağlayıcıya gitmez; sayfa kitap ve sayfa listelerinde de görünmez. Onu `{{@id}}` ile içine alan sayfa da girmez.
+- `AI: true`, reddedilen kimlikleri ve kısıtlı işaretleri açmaz.
+- Etiket değişince BookStack webhook’u sayfayı yeniden değerlendirir. Webhook gelmese bile her cevaptan önceki canlı kontrol etiketi yeniden okur; `false` yapılan sayfa hemen cevaplardan çıkar.
+- İçe aktarmada etiketi, sayfayı oluşturan API isteğinin içinde gönderin: `"tags": [{"name": "AI", "value": "false"}]`.
+- Kullanıcı girmeyen bir sayfanın adını kendi sorusuna yazarsa, soru normal bir soru gibi modele gider. Sayfanın içeriği gitmez.
+
+Hangi sayfanın hangi etiketle girdiğini veya dışarıda kaldığını görmek için (yalnız okur):
+
+```bash
+docker exec bookstack_rag_service python deploy/show_ai_pages.py        # bütün sayfalar
+docker exec bookstack_rag_service python deploy/show_ai_pages.py 5      # tek kitap
+```
+
+Kuralı ilk kez açarken sıra önemlidir, yoksa indeks bir süre boş kalır:
+
+1. Bu sürümü kural kapalıyken kurun.
+2. Girecek kitapları `AI: true` ile etiketleyin. Webhook sayfaları yeniden okur ve kararı kaydeder; metin değişmediği için yeniden embedding yapılmaz.
+3. `show_ai_pages.py` çıktısını kontrol edin ve kuyruğun boşalmasını bekleyin.
+4. Politika dosyasına `"require_ai_tag": true` ekleyip servisi yeniden başlatın. Kararı `true` olmayan sayfalar açılışta indeksten silinir.
+
 Politika modunun davranışı:
 
 - `ADAPTIVE_RAG=1` ve `ADAPTIVE_INDEXING=1` gerekir. `off`/`shadow` eski sorgu yolları, `/api/sources` ve eski koleksiyona yazma kapalıdır.

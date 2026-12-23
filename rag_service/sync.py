@@ -7,6 +7,7 @@ import httpx
 from contextlib import nullcontext
 from typing import Dict, Any, List, Optional
 from urllib.parse import urlparse
+from adaptive.ai_tag import ai_allowed, without_ai_tag
 from adaptive.contracts import ImageOrigin, PageDocument, SyncError
 from adaptive.internal_links import LinkRewriter, LinkTarget, bookstack_hosts, sanitize_text
 from adaptive.denylist import RestrictedSet
@@ -60,7 +61,7 @@ class BookStackSync:
             self.image_processor = ImageProcessor(db_dir=self.rag_engine.chroma_dir)
         
         self.book_cache: Dict[int, Dict[str, Any]] = {}
-        self.chapter_cache: Dict[int, str] = {}
+        self.chapter_cache: Dict[int, Dict[str, Any]] = {}
 
     def _get_headers(self) -> Dict[str, str]:
         return {
@@ -81,9 +82,11 @@ class BookStackSync:
         with self._one_read(shared_reads, ("book", book_id)):
             return self._read_book_details(book_id, client, shared_reads)
 
-    def _get_chapter_name(self, chapter_id: int, client: httpx.Client, shared_reads: Optional[dict] = None) -> str:
+    def _get_chapter_details(
+        self, chapter_id: int, client: httpx.Client, shared_reads: Optional[dict] = None,
+    ) -> Dict[str, Any]:
         with self._one_read(shared_reads, ("chapter", chapter_id)):
-            return self._read_chapter_name(chapter_id, client, shared_reads)
+            return self._read_chapter_details(chapter_id, client, shared_reads)
 
     def _read_book_details(
         self, book_id: int, client: httpx.Client, shared_reads: Optional[dict] = None,
@@ -112,7 +115,7 @@ class BookStackSync:
                         if isinstance(shelf, dict) and shelf.get("name"):
                             names.append(str(shelf["name"]))
                 sname = " | ".join(names) if names else "General Shelf"
-                res_dict = {"book_name": bname, "shelf_name": sname, "shelf_names": names}
+                res_dict = {"book_name": bname, "shelf_name": sname, "shelf_names": names, "tags": data.get("tags")}
                 if not self.require_fresh_parents:
                     self.book_cache[book_id] = res_dict
                 if shared_reads is not None:
@@ -127,10 +130,12 @@ class BookStackSync:
         self.book_cache[book_id] = res_dict
         return res_dict
 
-    def _read_chapter_name(self, chapter_id: int, client: httpx.Client, shared_reads: Optional[dict] = None) -> str:
-        """Fetches chapter title by chapter_id with caching (``shared_reads``: as for books)."""
+    def _read_chapter_details(
+        self, chapter_id: int, client: httpx.Client, shared_reads: Optional[dict] = None,
+    ) -> Dict[str, Any]:
+        """Fetches chapter title and tags by chapter_id with caching (``shared_reads``: as for books)."""
         if not chapter_id:
-            return "General Chapter"
+            return {"name": "General Chapter", "tags": []}
         if not self.require_fresh_parents and chapter_id in self.chapter_cache:
             return self.chapter_cache[chapter_id]
         if shared_reads is not None and ("chapter", chapter_id) in shared_reads:
@@ -139,17 +144,18 @@ class BookStackSync:
             url = f"{self.bookstack_url}/api/chapters/{chapter_id}"
             res = client.get(url, headers=self._get_headers())
             if res.status_code == 200:
-                name = res.json().get("name", f"Chapter #{chapter_id}")
+                data = res.json()
+                details = {"name": data.get("name", f"Chapter #{chapter_id}"), "tags": data.get("tags")}
                 if not self.require_fresh_parents:
-                    self.chapter_cache[chapter_id] = name
+                    self.chapter_cache[chapter_id] = details
                 if shared_reads is not None:
-                    shared_reads[("chapter", chapter_id)] = name
-                return name
+                    shared_reads[("chapter", chapter_id)] = details
+                return details
         except Exception as e:
             logger.warning(f"Could not fetch chapter {chapter_id}: {e}")
         if self.require_fresh_parents:
             raise SyncError(f"Could not verify BookStack chapter {chapter_id}")
-        return f"Chapter #{chapter_id}"
+        return {"name": f"Chapter #{chapter_id}", "tags": None}
 
     def load_page(
         self, page_id: int, timeout: float = 30.0, *, with_images: bool = True, resolve_links: Optional[bool] = None,
@@ -183,20 +189,21 @@ class BookStackSync:
                 page_data["shelf_names"] = book_info.get("shelf_names") or []
 
                 chapter_id = page_data.get("chapter_id")
-                page_data["chapter_name"] = (
-                    self._get_chapter_name(chapter_id, client, shared_reads) if chapter_id else "General Chapter"
+                chapter = (
+                    self._get_chapter_details(chapter_id, client, shared_reads) if chapter_id
+                    else {"name": "General Chapter", "tags": []}
                 )
+                page_data["chapter_name"] = chapter["name"]
+                page_data["ai_allowed"] = ai_allowed(page_data.get("tags"), chapter["tags"], book_info.get("tags"))
 
-                raw_tags = page_data.get("tags", [])
                 tag_parts = []
-                if raw_tags and isinstance(raw_tags, list):
-                    for tag in raw_tags:
-                        tag_name = tag.get("name", "").strip()
-                        tag_value = tag.get("value", "").strip()
-                        if tag_name and tag_value:
-                            tag_parts.append(f"{tag_name}: {tag_value}")
-                        elif tag_name:
-                            tag_parts.append(tag_name)
+                for tag in without_ai_tag(page_data.get("tags")):
+                    tag_name = (tag.get("name") or "").strip()
+                    tag_value = (tag.get("value") or "").strip()
+                    if tag_name and tag_value:
+                        tag_parts.append(f"{tag_name}: {tag_value}")
+                    elif tag_name:
+                        tag_parts.append(tag_name)
                 page_data["tags_str"] = ", ".join(tag_parts)
 
             page_data["url"] = f"{self.external_url}/link/{page_id}"
@@ -267,6 +274,7 @@ class BookStackSync:
             chapter_name=str(page_data.get("chapter_name") or "General Chapter"),
             shelf_names=list(page_data.get("shelf_names") or []),
             tags_str=str(page_data.get("tags_str") or ""),
+            ai_allowed=page_data.get("ai_allowed") is True,
             url=str(page_data.get("url") or ""),
             updated_at=str(page_data.get("updated_at") or ""),
             **extra,
@@ -288,6 +296,9 @@ class BookStackSync:
         if located is not None:
             self._note_restricted(page_id, page_data)
             logger.info("Page %s is restricted by the egress policy (%s); it will not be indexed", page_id, located)
+            return None
+        if self.policy.require_ai_tag and page_data.get("ai_allowed") is not True:
+            logger.info("Page %s has no AI: true tag (own, chapter or book); it stays out of the assistant", page_id)
             return None
         raw_markdown = page_data.get("markdown", "")
         if has_restricted_marker(str(html_content or "")) or (
