@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 from adaptive.auth import AuthFailure, assert_fresh, scope_from_payload, service_token_ok, verify_signed_payload
 from adaptive.config import load_settings, manifest
 from adaptive.contracts import AuthorizationScope
-from adaptive.egress_policy import active_guard, configure_egress, external_provider_configured
+from adaptive.egress_policy import LLM_PURPOSES, active_guard, configure_egress, external_provider_configured
 from adaptive.embeddings import build_embedding
 from adaptive.engine import AdaptiveEngine, ApprovedAnswerUnavailable
 from adaptive.hybrid import VectorSearchUnavailable
@@ -119,6 +119,25 @@ def _live_page_metadata(page_id: int, timeout: float = 3.0, shared_reads: Option
     return sync_engine.load_page(page_id, timeout, with_images=False, shared_reads=shared_reads)
 
 
+_REASONING_EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh"}
+
+
+def parse_step_reasoning(raw: str) -> Dict[str, str]:
+    """``evidence_judge=low,tool_select=low``: reasoning effort for single model steps; the others keep the global one."""
+    steps: Dict[str, str] = {}
+    for item in (raw or "").split(","):
+        if not item.strip():
+            continue
+        purpose, _, effort = (part.strip() for part in item.partition("="))
+        if purpose not in LLM_PURPOSES or effort.lower() not in _REASONING_EFFORTS:
+            raise ValueError(f"REASONING_OPENAI_STEPS has an unknown step or effort: {item.strip()!r}")
+        steps[purpose] = effort.lower()
+    return steps
+
+
+STEP_REASONING = parse_step_reasoning(os.getenv("REASONING_OPENAI_STEPS", ""))
+
+
 def _adaptive_llm(system_instruction: str, user_prompt: str, purpose: str, **kwargs):
     if approvals is not None and (
         purpose != "approved_answer" or kwargs.get("contents") or has_restricted_marker(user_prompt)
@@ -135,7 +154,7 @@ def _adaptive_llm(system_instruction: str, user_prompt: str, purpose: str, **kwa
         api_key=rag_engine.gemini_key,
         openai_model=rag_engine.openai_model,
         openai_key=rag_engine.openai_key,
-        reasoning_effort=rag_engine.openai_reasoning,
+        reasoning_effort=STEP_REASONING.get(purpose, rag_engine.openai_reasoning),
         system_instruction=system_instruction,
         user_prompt=user_prompt,
         purpose=purpose,

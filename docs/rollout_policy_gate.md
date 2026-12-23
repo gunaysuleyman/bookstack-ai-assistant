@@ -22,9 +22,11 @@ Only the RAG container changes. BookStack (image sha256:b78cfdc…), MariaDB con
    then verify BookStack/MariaDB container ids and start times unchanged.
 5. Wait for the first full reconcile; `/ready`: ready=true, egress_policy.mode=policy, reconcile_completed=true, restricted_indexed_pages=0, vision=true. `/ready` stays 503 (`checks.egress_reconcile=false`) until one full reconcile has completed; a page whose book cannot be read keeps it failing.
    Log check: pages 22, 23, 28, 30 reported "restricted … will not be indexed".
-6. Webhook events: production already has a "BookStack RAG Sync" webhook that tracks `all` events to the same endpoint, so
-   this step is not needed there. Elsewhere, run `rag_service/deploy/register-page-webhook.php` in the bookstack container to subscribe the new
-   events (page_move, chapter_*, book_sort, bookshelf_update…) — changes BookStack webhook config, needs user approval.
+6. Webhook events: run `rag_service/deploy/register-page-webhook.php` in the bookstack container (changes BookStack webhook
+   config, needs user approval). It updates the webhook named "RAG page updates" with the current token and all needed events
+   (page_move, chapter_*, book_sort, bookshelf_update…). Disable any older webhook to the same endpoint: in production
+   "BookStack RAG Sync" tracked `all` events but had an old token, so the service answered 401. Prove delivery with a
+   temporary page (done on 2026-12-23: create, update, move and delete reached the index).
 7. Smoke via service scope (same script as staging) and an authenticated widget check by the user: greeting EN/TR,
    "How many books are there?", "My computer is broken, who should I contact?", image question, a PISA 2029 question
    (must not answer from book 20).

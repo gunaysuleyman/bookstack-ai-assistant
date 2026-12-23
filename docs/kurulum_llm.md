@@ -87,7 +87,7 @@ RESONING_OPENAI_MODEL=medium
 AI_ALLOWED_ROLES=admin,internal
 ```
 
-`RESONING_OPENAI_MODEL` yazımı kodun okuduğu isimdir. `REASONING_OPENAI_MODEL` de geçerlidir. İkisi de doluysa `REASONING_OPENAI_MODEL` kullanılır.
+`RESONING_OPENAI_MODEL` yazımı kodun okuduğu isimdir. `REASONING_OPENAI_MODEL` de geçerlidir. İkisi de doluysa `REASONING_OPENAI_MODEL` kullanılır. `REASONING_OPENAI_STEPS` tek tek model adımlarının düşünme seviyesini değiştirir, örneğin `evidence_judge=low,tool_select=low`; yazılmayan adımlar genel ayarı kullanır. Yanlış adım veya seviye adı servisin açılmasını durdurur.
 
 Görseller BookStack dışı bir hosttaysa yalnız o hostu `IMAGE_TRUSTED_HOSTS` içine virgülle yaz. Örnek ihtiyaç: `odoo.capstan.be`.
 
