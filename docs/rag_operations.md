@@ -77,6 +77,10 @@ Kalan risk: Kitap 20’yi görebilen bir kullanıcı işaretsiz PISA 2029 metnin
 
 Politika modunda her soru yaklaşık 15 BookStack API isteği yapar: aday sayfalar, kitapları ve bölümleri her model çağrısından önce yeniden doğrulanır. Bir doğrulamanın sayfaları yan yana okunur (tüm istekler için toplam 3 okuma). BookStack varsayılan olarak IP başına dakikada 180 istek kabul eder (`API_REQUESTS_PER_MIN`), yani servis dakikada yaklaşık 12 sorudan sonra HTTP 429 alır. Sınır BookStack'in `.env` dosyasında `API_REQUESTS_PER_MIN=600` ile yükseltilir; yapılandırma önbelleğe alınmadıysa yeniden başlatma gerekmez. Üretimde 600 ile 4 eşzamanlı istekte dakikada 33 soru hatasız yanıtlandı (2026-12-23). Doğrulanamayan sayfa cevaptan çıkarılır; kullanıcı 503 veya "yeterli bilgi bulamadım" görür, logda `Could not verify BookStack page` yazar.
 
+### Yoğunluk
+
+`RAG_MAX_ACTIVE_SEARCHES=4` ile aynı anda en çok 4 soru işlenir, `RAG_MAX_QUEUED_SEARCHES=20` ile 20 soru sırada bekler. İkisi de varsayılan olarak kapalıdır (0). Sıra doluysa (503) ya da soru süresi içinde sıra gelmediyse (504) yanıtta `"busy": true` bulunur ve widget hata yerine "high traffic" mesajı gösterir. Başka nedenli hatalar bu işareti taşımaz.
+
 ### Dış gönderim için sürüm onayı
 
 `RAG_APPROVED_REVISIONS_FILE` ayarı, konteynerin içinde okunabilir bir JSON dosyasını gösterir. Dosya pozitif BookStack sayfa kimliklerini tam revizyon özetlerine eşler. Örneğin `{"42":"<64 karakterlik SHA-256>" }`. Boş bir eşleme hiçbir sayfayı onaylamaz. Adayları otomatik olarak dosyaya eklemeyin.

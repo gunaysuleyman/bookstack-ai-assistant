@@ -600,6 +600,7 @@
         thinking: ["Thinking", "Searching your documents", "Reading the relevant pages", "Checking the details", "Writing the answer"],
         auth: "Your session or permissions could not be verified. Please refresh the page and try again.",
         unavailable: "The assistant cannot answer right now. Please try again in a few seconds.",
+        busy: "The assistant is experiencing high traffic right now. Please try again in a minute.",
         timeout: "The response took too long. Please try again.",
         serviceError: "Service error ({status}). Please try again.",
         network: "Could not reach the assistant. Please check your connection and try again.",
@@ -622,10 +623,11 @@
       return text;
     }
 
-    // A 503 body may carry the server's own message; show it instead of the generic text.
+    // An error body may say that the only reason is traffic, or carry the server's own message.
     async function serverMessage(response, fallback) {
       try {
         const data = await response.json();
+        if (data && data.busy === true) return t("busy");
         if (data && typeof data.answer === "string" && data.answer.trim()) return data.answer.trim();
       } catch (e) {
         return fallback;
@@ -1158,7 +1160,7 @@
             throw new Error(await serverMessage(response, t("unavailable")));
           }
           if (response.status === 504) {
-            throw new Error(t("timeout"));
+            throw new Error(await serverMessage(response, t("timeout")));
           }
           if (!response.ok) {
             throw new Error(t("serviceError", { status: response.status }));
@@ -1228,9 +1230,10 @@
           sessionTurnCount = Math.max(0, sessionTurnCount - 1);
           stopThinking(thinking);
           const warning = document.createElement("span");
-          warning.style.color = "#ef4444";
           const message = err instanceof TypeError ? t("network") : ((err && err.message) || t("unavailable"));
-          warning.textContent = `⚠️ ${message}`;
+          const busy = message === t("busy");
+          if (!busy) warning.style.color = "#ef4444";
+          warning.textContent = `${busy ? "⏳" : "⚠️"} ${message}`;
           loadingMsg.replaceChildren(warning);
         } finally {
           stopThinking(thinking);

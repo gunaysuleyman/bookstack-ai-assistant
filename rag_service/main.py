@@ -649,12 +649,16 @@ async def limit_adaptive_search(request: Request, call_next):
                 remaining_request_seconds()
         except SearchQueueFull:
             return JSONResponse(
-                {"detail": "Search is busy. Please retry shortly."}, status_code=503, headers={"Retry-After": "2"},
+                # ``busy``: the only reason is traffic, so the widget may say so.
+                {"detail": "Search is busy. Please retry shortly.", "busy": True},
+                status_code=503, headers={"Retry-After": "30"},
             )
         except RequestDeadlineExceeded:
-            if queue_ms is None:
+            body = {"detail": "Search deadline exceeded. Please retry."}
+            if queue_ms is None:  # never got a turn
                 queue_ms = (time.monotonic() - entered) * 1000
-            response = JSONResponse({"detail": "Search deadline exceeded. Please retry."}, status_code=504)
+                body["busy"] = True
+            response = JSONResponse(body, status_code=504)
     if queue_ms is not None:
         response.headers["X-RAG-Queue-Ms"] = f"{queue_ms:.1f}"
     return response
