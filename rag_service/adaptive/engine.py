@@ -1,4 +1,6 @@
+import contextvars
 import inspect
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import logging
 import re
@@ -40,6 +42,8 @@ from adaptive.tools import (
 from adaptive.vector_index import VectorIndex
 
 logger = logging.getLogger("AdaptiveEngine")
+# Live BookStack reads at the same time, for all requests together: BookStack itself serves only a few at once.
+_LIVE_READS = ThreadPoolExecutor(max_workers=3, thread_name_prefix="live-read")
 
 _SUMMARY_REQUEST = re.compile(r"\b(?:summari[sz]\w*|summar(?:y|ies)|\u00f6zet\w*|riassum\w*|sintesi|r\u00e9sum\w*)\b", re.I)
 _WORD = re.compile(r"\w+", re.UNICODE)
@@ -294,6 +298,7 @@ class AdaptiveEngine:
         """The egress binding of one request: live admission, live re-checks on retries, the user's scope."""
         binding = EgressBinding(
             admit=self._bind_live_page, recheck=self._recheck_live_page, recheck_catalog=self._recheck_catalog,
+            preload=self._preload_live_pages,
         )
         if scope is not None:
             binding.cache["scope"] = scope
@@ -353,6 +358,41 @@ class AdaptiveEngine:
             return self._policy_catalog_ids(list(page_ids))
         except ValueError:
             return []
+
+    def _preload_live_pages(self, page_ids: List[int]) -> None:
+        """Read the live pages one verification needs side by side. The decisions stay in ``_bind_live_page``; a
+        page that could not be read counts as unavailable for this verification."""
+        binding = current_binding()
+        if binding is None or not page_ids:
+            return
+        live_cache = binding.cache.setdefault("live", {})
+        needed = []
+        for page_id, snapshot in self.store.published_snapshots(page_ids).items():
+            stored = PageDocument.model_validate_json(snapshot["page_json"])
+            if self.policy.allows(stored):
+                related = (*stored.image_origins, *stored.linked_pages, *stored.included_pages)
+                needed.extend([page_id, *(item.page_id for item in related)])
+        needed = [page_id for page_id in dict.fromkeys(needed) if page_id not in live_cache]
+        if len(needed) < 2:
+            return
+        with outside_vector_search():
+            timeout = remaining_request_seconds(3.0)
+            reads = [
+                (page_id, _LIVE_READS.submit(
+                    contextvars.copy_context().run, self.page_loader, page_id, timeout, shared_reads=live_cache,
+                ))
+                for page_id in needed
+            ]
+            for page_id, read in reads:
+                try:
+                    page = read.result()
+                except RequestDeadlineExceeded:
+                    raise
+                except Exception as exc:
+                    logger.warning("Could not verify BookStack page %s: %s", page_id, type(exc).__name__)
+                    binding.verification_failed = True
+                    page = None
+                live_cache[page_id] = page if page is not None and page.page_id == page_id else None
 
     def _live_page(self, page_id: int) -> Optional[PageDocument]:
         binding = current_binding()

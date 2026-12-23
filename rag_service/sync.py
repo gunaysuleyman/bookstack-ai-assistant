@@ -2,7 +2,9 @@ import html as html_module
 import os
 import re
 import logging
+import threading
 import httpx
+from contextlib import nullcontext
 from typing import Dict, Any, List, Optional
 from urllib.parse import urlparse
 from adaptive.contracts import ImageOrigin, PageDocument, SyncError
@@ -70,7 +72,20 @@ class BookStackSync:
         if not self.token_id or not self.token_secret:
             raise SyncError("BookStack token id or secret is missing")
 
-    def _get_book_details(
+    @staticmethod
+    def _one_read(shared_reads: Optional[dict], key: tuple):
+        """Pages checked side by side wait for each other's read of the same book or chapter instead of repeating it."""
+        return nullcontext() if shared_reads is None else shared_reads.setdefault(("lock", *key), threading.Lock())
+
+    def _get_book_details(self, book_id: int, client: httpx.Client, shared_reads: Optional[dict] = None) -> Dict[str, Any]:
+        with self._one_read(shared_reads, ("book", book_id)):
+            return self._read_book_details(book_id, client, shared_reads)
+
+    def _get_chapter_name(self, chapter_id: int, client: httpx.Client, shared_reads: Optional[dict] = None) -> str:
+        with self._one_read(shared_reads, ("chapter", chapter_id)):
+            return self._read_chapter_name(chapter_id, client, shared_reads)
+
+    def _read_book_details(
         self, book_id: int, client: httpx.Client, shared_reads: Optional[dict] = None,
     ) -> Dict[str, Any]:
         """Fetches parent book title and associated shelf names with caching.
@@ -112,7 +127,7 @@ class BookStackSync:
         self.book_cache[book_id] = res_dict
         return res_dict
 
-    def _get_chapter_name(self, chapter_id: int, client: httpx.Client, shared_reads: Optional[dict] = None) -> str:
+    def _read_chapter_name(self, chapter_id: int, client: httpx.Client, shared_reads: Optional[dict] = None) -> str:
         """Fetches chapter title by chapter_id with caching (``shared_reads``: as for books)."""
         if not chapter_id:
             return "General Chapter"

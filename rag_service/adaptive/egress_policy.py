@@ -206,8 +206,11 @@ class EgressBinding:
         *,
         recheck: Optional[Callable[[int], Any]] = None,
         recheck_catalog: Optional[Callable[[List[int]], Iterable[int]]] = None,
+        preload: Optional[Callable[[List[int]], None]] = None,
     ):
         self._admit = admit
+        # Reads the live pages of one verification together, so the page-by-page decisions do not wait in turn.
+        self._preload = preload
         # Retries and fallback models re-verify every declared page live; nothing is reused from the cache.
         self._recheck = recheck or admit
         self._recheck_catalog = recheck_catalog
@@ -238,7 +241,10 @@ class EgressBinding:
 
     def admit(self, page_ids: Iterable[int]) -> set:
         allowed = set()
-        for page_id in dict.fromkeys(int(item) for item in page_ids):
+        page_ids = list(dict.fromkeys(int(item) for item in page_ids))
+        if self._preload is not None:
+            self._preload([page_id for page_id in page_ids if page_id not in self.bound])
+        for page_id in page_ids:
             if page_id not in self.bound:
                 try:
                     verified = self._admit(page_id) if self._admit is not None else None
@@ -266,7 +272,10 @@ class EgressBinding:
         self.cache.pop("live", None)
         self.cache.pop("catalog", None)
         catalog_ids = []
-        for page_id in dict.fromkeys(int(item) for item in page_ids):
+        page_ids = list(dict.fromkeys(int(item) for item in page_ids))
+        if self._preload is not None:
+            self._preload([page_id for page_id in page_ids if self.bound.get(page_id) is not None])
+        for page_id in page_ids:
             if self.bound.get(page_id) is not None:
                 if self._recheck is None:
                     return False
