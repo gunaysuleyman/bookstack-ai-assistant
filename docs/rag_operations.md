@@ -20,7 +20,7 @@
 - `GET /ready` aktif koleksiyonu ve `checks` alanını gösterir. Worker, webhook sırrı, servis sırrı veya temel indeks erişimi hazır değilse HTTP 503 döner. Bu kontrol tüm BookStack sayfalarının indekslendiğini garanti etmez.
 - `GET /api/jobs/status` servis sırrı ister. Kuyruk, lease, dead-letter ve tamamlanan sayıları döner.
 - `POST /api/sync` tam uzlaştırmayı kuyruğa yazar ve hemen döner. BookStack'e bu istek sırasında gitmez.
-- `POST /api/webhook` `?token=` veya `X-Webhook-Token` ile `WEBHOOK_SECRET` bekler. BookStack gövde imzası göndermez. Ağ sınırı kullanıcı yetkisinin yerine geçmez.
+- `POST /api/webhook` `?token=` veya `X-Webhook-Token` ile `WEBHOOK_SECRET` bekler. BookStack gövde imzası göndermez. RAG erişim günlüğünde `token` değeri maskelenir; BookStack ise başarısız webhook çağrısında adresi `laravel.log` dosyasına açık yazar. Ağ sınırı kullanıcı yetkisinin yerine geçmez.
 
 Webhook URL örneği:
 

@@ -41,6 +41,22 @@ from sync import BookStackSync, DenylistIncomplete
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("RAGService")
 
+
+class _MaskUrlToken(logging.Filter):
+    """BookStack can only send the webhook token in the URL; uvicorn would write that URL to the access log."""
+
+    _TOKEN = re.compile(r"([?&]token=)[^&\s]*", re.IGNORECASE)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(
+                self._TOKEN.sub(r"\1***", item) if isinstance(item, str) else item for item in record.args
+            )
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_MaskUrlToken())
+
 # Exactly one protection mode: the egress policy, the legacy revision manifest, or no external provider at all.
 egress_setup = configure_egress(load_settings())
 settings, approvals, egress_policy = egress_setup.settings, egress_setup.approvals, egress_setup.policy
