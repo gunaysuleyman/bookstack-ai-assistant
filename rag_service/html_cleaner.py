@@ -9,11 +9,16 @@ from adaptive.contracts import VisualPassage
 
 class HTMLCleaner:
     def __init__(self, ignore_links: bool = False):
-        self.h2t = html2text.HTML2Text()
-        self.h2t.ignore_links = ignore_links
-        self.h2t.ignore_images = True
-        self.h2t.ignore_tables = False
-        self.h2t.body_width = 0
+        self.ignore_links = ignore_links
+
+    def _converter(self) -> html2text.HTML2Text:
+        """A new converter for each page: it keeps parse state, and pages are converted in several threads at once."""
+        converter = html2text.HTML2Text()
+        converter.ignore_links = self.ignore_links
+        converter.ignore_images = True
+        converter.ignore_tables = False
+        converter.body_width = 0
+        return converter
 
     def clean_to_markdown(self, html_content: str, image_descriptions: Optional[Dict[str, str]] = None) -> str:
         """
@@ -50,7 +55,7 @@ class HTMLCleaner:
             except Exception as e:
                 pass
 
-        markdown = self.h2t.handle(html_content)
+        markdown = self._converter().handle(html_content)
         markdown = re.sub(r'\n{3,}', '\n\n', markdown).strip()
         return markdown
 
