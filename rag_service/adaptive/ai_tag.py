@@ -27,11 +27,5 @@ def ai_allowed(page_tags: Any, chapter_tags: Any, book_tags: Any) -> bool:
 
 
 def without_ai_tag(tags: Any) -> List[dict]:
-    """The page's tags as text: the control tag must not match a search for "AI". An AI tag with any other value
-    stays, so a restricted marker written into it is still seen."""
-    if not isinstance(tags, list):
-        return []
-    return [
-        tag for tag in tags if isinstance(tag, dict)
-        and not (_is_ai_tag(tag) and str(tag.get("value") or "").strip().casefold() in {"true", "false"})
-    ]
+    """The other tags: the control tag is not page text and must not match a search for "AI"."""
+    return [tag for tag in tags if isinstance(tag, dict) and not _is_ai_tag(tag)] if isinstance(tags, list) else []

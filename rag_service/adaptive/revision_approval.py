@@ -8,17 +8,23 @@ from typing import Optional
 
 from adaptive.config import Settings
 from adaptive.contracts import PageDocument
-from adaptive.egress_policy import MARKER as _RESTRICTED, has_marker
+from adaptive.egress_policy import normalize_text
+
+# Only the older revision-approval mode still refuses text by its words; the egress policy goes by place and tag.
+_RESTRICTED = re.compile(
+    r"(?<!\d)2029(?!\d)|(?<![a-z])fr[\s_-]*zz(?![a-z])|pisa[\s_-]*2029",
+    re.IGNORECASE,
+)
 
 
 def has_restricted_marker(text: str) -> bool:
-    return has_marker(text)
+    return bool(_RESTRICTED.search(normalize_text(text)))
 
 
 def approval_digest(page: PageDocument) -> str:
-    # image_origins belongs to policy mode; excluding it keeps existing manifests valid.
+    # These fields belong to policy mode; excluding them keeps existing manifests valid.
     serialized = json.dumps(
-        page.model_dump(exclude={"generation", "image_origins", "linked_pages", "included_pages", "include_ids"}), sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+        page.model_dump(exclude={"generation", "image_origins", "linked_pages", "included_pages", "include_ids", "ai_allowed"}), sort_keys=True, ensure_ascii=False, separators=(",", ":"),
     )
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 

@@ -15,7 +15,7 @@ def breadcrumb(page: PageDocument) -> str:
     """'Page title | Book > Chapter' for the embedded text only; displayed and judged text stay unchanged.
 
     The breadcrumb names the same page the chunk belongs to, so it reaches the embedding provider under that
-    page's id and passes the egress guard with it (the policy also checks these names for restricted markers).
+    page's id and passes the egress guard with it.
     """
     title = " ".join((page.name or "").split())
     trail = [

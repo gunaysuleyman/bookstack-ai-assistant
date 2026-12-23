@@ -9,7 +9,7 @@ from typing import Any, Callable, Dict, List, Optional
 from adaptive.config import Settings
 from adaptive.contracts import AuthorizationScope, EvidenceAssessment, PageDocument, QueryPlan, RetrievalCandidate, SyncError
 from adaptive.egress_policy import (
-    EgressBinding, EgressDenied, EgressPolicy, bind_egress, current_binding, derived_from, has_marker, normalize_text,
+    EgressBinding, EgressDenied, EgressPolicy, bind_egress, current_binding, derived_from, normalize_text,
 )
 from adaptive.hybrid import HybridSearcher, dedupe_candidates, rank_candidates
 from adaptive.language import fixed_text, small_talk_reply
@@ -494,16 +494,16 @@ class AdaptiveEngine:
             ):
                 continue
             book_name = live["books"].get(stored.book_id)
-            if book_name is None or book_name != stored.book_name or has_marker(book_name):
+            if book_name is None or book_name != stored.book_name:
                 continue
             if stored.chapter_id:
                 chapter = live["chapters"].get(stored.chapter_id)
                 if (
                     chapter is None or chapter["book_id"] != stored.book_id
-                    or chapter["name"] != stored.chapter_name or has_marker(chapter["name"])
+                    or chapter["name"] != stored.chapter_name
                 ):
                     continue
-            if any(name not in live["shelves"] or has_marker(name) for name in stored.shelf_names):
+            if any(name not in live["shelves"] for name in stored.shelf_names):
                 continue
             if not self._catalog_origins_allowed(stored, live):
                 continue
@@ -557,18 +557,16 @@ class AdaptiveEngine:
 
     @staticmethod
     def _user_history(history: Optional[List[dict]]) -> List[dict]:
-        # Assistant turns are model output and are never re-sent; user turns with a restricted marker are dropped.
+        # Assistant turns are model output and are never re-sent.
         return [
             {"role": "user", "content": str(item.get("content") or "")}
             for item in history or []
-            if item.get("role") == "user" and not has_marker(item.get("content") or "")
+            if item.get("role") == "user"
         ]
 
     def _answer_bound(
         self, query, scope, current_page, history, diagnostics: bool, budget: CallBudget, client_page=None,
     ) -> dict:
-        if self.policy is not None and has_marker(query):
-            return self._finish(_missing_answer(query), [], "restricted", 0, route_query(query), [], 0, diagnostics)
         small_talk = small_talk_reply(query, images=self.settings.visual_index)
         if small_talk is not None:
             # A message that is only a greeting or thanks: reply in its language without a model call.

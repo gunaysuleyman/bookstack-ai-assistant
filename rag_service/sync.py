@@ -289,7 +289,7 @@ class BookStackSync:
         For a page that is being indexed (``resolve_links``) every link is resolved and its text allowlisted,
         image alt text and descriptions are sanitised, and any refusal by the egress guard propagates.
         """
-        # Location first: a page in a denied place must join the denylist even when its text also has a marker.
+        # Location first: a page in a denied place must join the denylist whatever its tags say.
         located = self.policy.location_restriction(
             int(page_id), int(page_data.get("book_id") or 0), int(page_data.get("chapter_id") or 0),
         )
@@ -299,12 +299,6 @@ class BookStackSync:
             return None
         if self.policy.require_ai_tag and page_data.get("ai_allowed") is not True:
             logger.info("Page %s has no AI: true tag (own, chapter or book); it stays out of the assistant", page_id)
-            return None
-        raw_markdown = page_data.get("markdown", "")
-        if has_restricted_marker(str(html_content or "")) or (
-            isinstance(raw_markdown, str) and has_restricted_marker(raw_markdown)
-        ):
-            logger.info("Page %s is restricted by the egress policy (marker); it will not be indexed", page_id)
             return None
         # BookStack renders {{@id}} includes into `html` with the API token's permissions. The unrendered source is
         # read only to find them; every included page must be allowed, or the whole page is held back.
@@ -701,7 +695,8 @@ class BookStackSync:
     def restricted_identifiers(self, timeout: float = 30.0) -> RestrictedSet:
         """Ids, slugs and names of everything the policy restricts, from one listing per entity type.
 
-        Restricted: denied books; chapters denied or in a denied book; pages denied or in a denied book or chapter;
+        A book's own name and slug never count as restricted: a book is named after its project ("PISA 2029"), and
+        other pages and questions may use that name. Restricted: chapters denied or in a denied book; pages denied or in a denied book or chapter;
         attachments uploaded to those pages (names). Names and slugs of everything else are returned as allowed, so
         the denylist can skip identifiers an allowed entity shares.
         """
@@ -731,7 +726,7 @@ class BookStackSync:
 
         denied_books = set(policy.book_ids)
         for book in books:
-            file(book, _int(book.get("id")) in denied_books)
+            file(book, False)
         denied_chapters = set(policy.chapter_ids)
         for chapter in chapters:
             denied = _int(chapter.get("id")) in denied_chapters or _int(chapter.get("book_id")) in denied_books

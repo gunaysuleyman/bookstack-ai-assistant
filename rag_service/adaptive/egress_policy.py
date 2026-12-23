@@ -2,8 +2,8 @@
 
 Policy mode (``RAG_EGRESS_POLICY_FILE``) lets BookStack content reach external LLM, embedding and vision
 providers unless it is restricted. A page is restricted when its page, chapter or book id is denied, when its
-book cannot be resolved, when any of its texts carries a restricted marker, or (``require_ai_tag``) when no
-``AI: true`` tag on the page, its chapter or its book lets it in.
+book cannot be resolved, or (``require_ai_tag``) when no ``AI: true`` tag on the page, its chapter or its book
+lets it in. The words in a page never decide.
 
 The provider clients call :func:`authorize_outbound` immediately before every HTTP request (including retries
 and fallback models). The installed :class:`EgressGuard` checks the exact request body and the page ids the
@@ -27,10 +27,6 @@ from adaptive.internal_links import bookstack_hosts, internal_link_refs
 
 logger = logging.getLogger("EgressPolicy")
 
-MARKER = re.compile(
-    r"(?<!\d)2029(?!\d)|(?<![a-z])fr[\s_-]*zz(?![a-z])|pisa[\s_-]*2029",
-    re.IGNORECASE,
-)
 _INVISIBLE = re.compile("[­͏؜᠎​-‏‪-‮⁠-⁤﻿]")
 _PAGE_ID_FIELD = re.compile(r"page_id\\?[\"']?\s*[:=]\s*(-?\d+)")
 _BOOK_ID_FIELD = re.compile(r"book_id\\?[\"']?\s*[:=]\s*(-?\d+)")
@@ -69,24 +65,6 @@ class EgressConfigError(RuntimeError):
 
 def normalize_text(text: Any) -> str:
     return _INVISIBLE.sub("", unicodedata.normalize("NFKC", html.unescape(str(text or ""))))
-
-
-def has_marker(text: Any) -> bool:
-    return bool(MARKER.search(normalize_text(text)))
-
-
-def _page_texts(page: PageDocument) -> Iterator[str]:
-    yield page.name
-    yield page.markdown
-    if page.text_markdown:
-        yield page.text_markdown
-    for visual in page.visuals:
-        yield visual.label
-        yield visual.description
-    yield page.book_name
-    yield page.chapter_name
-    yield from page.shelf_names
-    yield page.tags_str
 
 
 def _id_set(raw: Any, field: str) -> frozenset:
@@ -169,8 +147,6 @@ class EgressPolicy:
             for target in page.included_pages
         ):
             return "denied_include"
-        if any(has_marker(text) for text in _page_texts(page)):
-            return "marker"
         return None
 
     def allows(self, page: PageDocument) -> bool:
@@ -415,8 +391,6 @@ class EgressGuard:
         declared = {int(page_id) for page_id in (page_ids or [])}
         texts = list(_strings(body, images=kind == "vision"))
         normalized = [normalize_outbound(text) for text in texts]
-        if any(has_marker(text) for text in texts) or any(MARKER.search(text) for text in normalized):
-            raise EgressDenied(f"{kind}/{purpose}: restricted marker in outbound request", "marker")
         if self.require_denylist and not self.denylist.loaded:
             raise EgressDenied(f"{kind}/{purpose}: restricted identifiers are not loaded", "denylist_unavailable")
         for text in normalized:

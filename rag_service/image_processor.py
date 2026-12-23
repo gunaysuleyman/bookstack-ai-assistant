@@ -11,7 +11,7 @@ from bs4 import BeautifulSoup
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urljoin, urlparse
 
-from adaptive.egress_policy import EgressDenied, authorize_outbound, has_marker
+from adaptive.egress_policy import EgressDenied, authorize_outbound
 from adaptive.provider import complete_llm, redact_secrets
 
 logger = logging.getLogger("ImageProcessor")
@@ -409,8 +409,6 @@ class ImageProcessor:
                     if not origins:
                         logger.info("Skipping image with unverified origin on page %s", page_id)
                         continue
-                    if has_marker(alt):
-                        continue
                     if src.startswith("data:"):
                         decoded = self.decode_data_image(src)
                         fetched = (decoded, "", "") if decoded else None
@@ -433,7 +431,7 @@ class ImageProcessor:
                         """,
                         (page_id, src, alt, img_hash, self.cache_model, prompt_version),
                     ).fetchone()
-                if cached and cached[0] and not (origins is not None and has_marker(cached[0])):
+                if cached and cached[0]:
                     self._save_image_cache(src, page_id, img_hash, alt, cached[0], etag, last_modified, origins)
                     image_descriptions[src] = cached[0]
                     if origins_out is not None and origins:
@@ -442,10 +440,6 @@ class ImageProcessor:
                 mime_type = self._detect_mime_type(img_bytes, src)
                 if origins is not None:
                     desc = analyze_image(img_bytes, mime_type, alt_text=alt, page_ids=origins)
-                    if desc and has_marker(desc):
-                        # OCR of a restricted marker: never store or forward the description.
-                        logger.warning("Dropped an image description with a restricted marker on page %s", page_id)
-                        continue
                 else:
                     desc = analyze_image(img_bytes, mime_type, alt_text=alt)
                 if desc:

@@ -1,6 +1,6 @@
 """Known restricted identifiers: the egress guard's denylist (defence in depth behind link removal).
 
-Built from the egress policy plus BookStack's live catalog: every denied book, every chapter that is denied or
+Built from the egress policy plus BookStack's live catalog: every chapter that is denied or
 sits in a denied book, and every page that is denied or sits in a denied book or chapter, each with its id,
 slug and name, plus the names of attachments uploaded to those pages. Names and slugs that also belong to an
 allowed entity are left out (they identify nothing restricted).

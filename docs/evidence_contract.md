@@ -41,8 +41,8 @@ With `RAG_EGRESS_POLICY_FILE` set, evidence selection runs inside an egress
 boundary (`adaptive/egress_policy.py`):
 
 1. A page is restricted if its page, chapter or book id is denied, its book
-   cannot be resolved, or any of its texts (including image descriptions)
-   carries a restricted marker. Restricted pages are never indexed.
+   cannot be resolved, or (`require_ai_tag`) no `AI: true` tag lets it in.
+   Restricted pages are never indexed.
 2. Before tool output, judge candidates, the open page or composed evidence
    reach a model, each page is bound for the request: the stored revision and
    live BookStack metadata (book, chapter, `updated_at`, image owner pages)
@@ -50,7 +50,8 @@ boundary (`adaptive/egress_policy.py`):
 3. Every outbound provider request declares the page ids it contains. The
    guard refuses the request, without sending it, if a declared page is not
    bound, if the body references an undeclared page or chunk id, if a
-   document purpose declares no pages, or if any text carries a marker.
+   document purpose declares no pages, or if any text carries a
+   restricted title, slug or link.
 4. Conversation history sent to a model contains user turns only. The client's
    page title is ignored; titles and URLs come from the index.
 5. A provider failure ends the request with HTTP 503, never an empty answer.
