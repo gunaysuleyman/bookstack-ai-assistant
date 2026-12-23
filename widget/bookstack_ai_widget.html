@@ -74,401 +74,459 @@
 
 @if($canUseAI)
 <style>
-  /* AI Floating FAB Button (Draggable) */
+  /* Look: cApStAn Tools (navy band, light page, liquid speech bubble). Roboto and Lato are used where installed. */
+  #ai-search-fab,
+  #ai-chat-panel {
+    --ai-navy: #004d7a;
+    --ai-navy-hover: #003a5c;
+    --ai-band-top: #112337;
+    --ai-band-bottom: #0a1726;
+    --ai-page: #f9fdff;
+    --ai-surface: #ffffff;
+    --ai-tint: #eff3f8;
+    --ai-select: #d7ebf7;
+    --ai-line: #e3e8ed;
+    --ai-control: #8896a3;
+    --ai-ink: #1d2733;
+    --ai-muted: #5a6572;
+    --ai-link: #004d7a;
+    --ai-action: #204ce5;
+    --ai-action-hover: #1a3db8;
+    --ai-rim: #3f8bb8;
+    --ai-heading: "Roboto", var(--font-heading, var(--font-body, system-ui)), sans-serif;
+    --ai-body: "Lato", var(--font-body, system-ui), sans-serif;
+    box-sizing: border-box;
+    font-family: var(--ai-body);
+  }
+
+  html.dark-mode #ai-search-fab,
+  html.dark-mode #ai-chat-panel {
+    --ai-navy: #1f6f9f;
+    --ai-navy-hover: #2b7fb1;
+    --ai-page: #0f1c2b;
+    --ai-surface: #152637;
+    --ai-tint: #1a2d41;
+    --ai-select: #1d3a53;
+    --ai-line: #24384c;
+    --ai-control: #6f8497;
+    --ai-ink: #e4eef6;
+    --ai-muted: #a3b5c5;
+    --ai-link: #9fd0ee;
+    --ai-action: #3f66f0;
+    --ai-action-hover: #5779f3;
+    --ai-rim: #7fb3d1;
+  }
+
+  #ai-chat-panel *,
+  #ai-search-fab * {
+    box-sizing: border-box;
+  }
+
+  .ai-char {
+    flex: none;
+    line-height: 0;
+  }
+
+  .ai-char svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    overflow: visible;
+  }
+
+  .ai-char-rim {
+    stroke: var(--ai-rim);
+    stroke-width: 7;
+  }
+
+  .ai-on-band .ai-char-rim {
+    stroke: #ffffff;
+    stroke-opacity: 0.85;
+    stroke-width: 4;
+  }
+
+  /* Launcher (draggable) */
   #ai-search-fab {
     position: fixed;
     bottom: 24px;
     right: 24px;
     z-index: 99999;
-    background: linear-gradient(135deg, #0284c7 0%, #4f46e5 100%);
-    color: #ffffff;
-    border: none;
-    border-radius: 50px;
-    padding: 12px 20px;
-    font-size: 14px;
-    font-weight: 600;
-    cursor: grab;
-    box-shadow: 0 4px 16px rgba(79, 70, 229, 0.4);
     display: flex;
     align-items: center;
-    gap: 8px;
-    font-family: inherit;
+    gap: 10px;
+    height: 52px;
+    padding: 0 22px 0 10px;
+    border-radius: 26px;
+    background: linear-gradient(180deg, var(--ai-band-top), var(--ai-band-bottom));
+    color: #ffffff;
+    font-size: 15px;
+    font-weight: 700;
+    line-height: 1;
+    cursor: grab;
+    box-shadow: 0 2px 6px rgba(17, 35, 55, 0.18), 0 10px 26px rgba(17, 35, 55, 0.24);
     user-select: none;
     -webkit-user-select: none;
     touch-action: none;
+    transition: box-shadow 0.2s ease;
+  }
+
+  #ai-search-fab .ai-char-rim {
+    stroke: #5da3cc;
+    stroke-opacity: 1;
+    stroke-width: 9;
+  }
+
+  #ai-search-fab .ai-char {
+    width: 50px;
+    margin-top: -14px;
+  }
+
+  #ai-search-fab:hover {
+    box-shadow: 0 2px 6px rgba(17, 35, 55, 0.2), 0 14px 34px rgba(0, 77, 122, 0.42);
   }
 
   #ai-search-fab:active {
     cursor: grabbing;
   }
 
-  #ai-search-fab:hover {
-    box-shadow: 0 6px 22px rgba(79, 70, 229, 0.6);
+  #ai-search-fab.ai-open {
+    visibility: hidden;
   }
 
-  /* AI Chat Panel (Non-blocking floating window) */
+  #ai-search-fab:focus-visible {
+    outline: 3px solid var(--ai-rim);
+    outline-offset: 3px;
+  }
+
+  /* Panel */
   #ai-chat-panel {
     display: none;
     position: fixed;
-    bottom: 84px;
+    bottom: 24px;
     right: 24px;
-    width: 410px;
-    max-width: calc(100vw - 32px);
-    height: 570px;
-    max-height: calc(100vh - 110px);
-    background: var(--color-page-background, #ffffff);
-    color: var(--color-base-text, #1e293b);
-    border-radius: 16px;
-    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.22);
-    border: 1px solid rgba(226, 232, 240, 0.8);
     z-index: 99999;
+    width: 420px;
+    height: 640px;
+    max-width: calc(100vw - 20px);
+    max-height: calc(100vh - 20px);
+    max-height: calc(100dvh - 20px);
     flex-direction: column;
     overflow: hidden;
-    font-family: inherit;
-    animation: chatSlideIn 0.25s ease-out;
-  }
-
-  @keyframes chatSlideIn {
-    from {
-      transform: translateY(16px) scale(0.96);
-      opacity: 0;
-    }
-
-    to {
-      transform: translateY(0) scale(1);
-      opacity: 1;
-    }
-  }
-
-  .ai-chat-header {
-    padding: 14px 18px;
-    background: linear-gradient(135deg, #0284c7 0%, #4f46e5 100%);
-    color: #ffffff;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-  }
-
-  .ai-chat-header-title {
-    margin: 0;
+    border-radius: 14px;
+    border: 1px solid var(--ai-line);
+    background: var(--ai-page);
+    color: var(--ai-ink);
     font-size: 15px;
-    font-weight: 600;
+    line-height: 1.55;
+    text-align: left;
+    box-shadow: 0 2px 6px rgba(17, 35, 55, 0.1), 0 24px 60px rgba(17, 35, 55, 0.28);
+    transform-origin: 85% 100%;
+  }
+
+  #ai-chat-panel.ai-entering {
+    animation: aiPanelIn 0.28s cubic-bezier(0.2, 0.9, 0.3, 1);
+  }
+
+  @keyframes aiPanelIn {
+    from { transform: translateY(18px) scale(0.94); opacity: 0; }
+  }
+
+  #ai-chat-panel.ai-wide {
+    width: 780px;
+    height: 860px;
+  }
+
+  #ai-chat-panel button {
+    font-family: inherit;
+    cursor: pointer;
+  }
+
+  #ai-chat-panel :focus-visible {
+    outline: 3px solid var(--ai-rim);
+    outline-offset: 2px;
+  }
+
+  #ai-chat-panel .ai-sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  /* Band */
+  .ai-chat-header {
+    flex: none;
     display: flex;
     align-items: center;
-    gap: 8px;
-    color: #ffffff;
+    gap: 3px;
+    padding: 12px 10px 12px 16px;
+    background: var(--ai-band-top);
+    color: #d7ebf7;
   }
 
-  .ai-chat-header-actions {
+  #ai-chat-panel .ai-chat-header-title {
+    flex: 1;
+    min-width: 0;
     display: flex;
-    gap: 8px;
+    align-items: center;
+    gap: 7px;
+    margin: 0;
+    font-family: var(--ai-heading);
+    font-size: 15px;
+    font-weight: 500;
+    line-height: 1.3;
+    color: #ffffff;
+    white-space: nowrap;
   }
 
-  .ai-chat-btn-action {
-    background: rgba(255, 255, 255, 0.2);
-    border: none;
-    color: #ffffff;
-    width: 26px;
-    height: 26px;
-    border-radius: 50%;
-    font-size: 16px;
-    cursor: pointer;
-    display: flex;
+  .ai-chat-header .ai-char {
+    width: 32px;
+    margin: -2px 5px -4px -4px;
+  }
+
+  #ai-chat-panel:not(.ai-talking) .ai-chat-header .ai-char {
+    display: none;
+  }
+
+  .ai-beta-badge {
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(127, 179, 209, 0.2);
+    color: #d7ebf7;
+    font-family: var(--ai-body);
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.4;
+  }
+
+  #ai-chat-panel .ai-chat-btn-action {
+    display: inline-flex;
     align-items: center;
     justify-content: center;
-    transition: background 0.2s ease;
-  }
-
-  .ai-chat-btn-action:hover {
-    background: rgba(255, 255, 255, 0.35);
-  }
-
-  .ai-chat-btn-reset {
-    width: auto !important;
-    height: 26px !important;
-    padding: 0 10px !important;
-    border-radius: 13px !important;
-    font-size: 11.5px !important;
-    font-weight: 600;
-    gap: 4px;
-    display: inline-flex !important;
-  }
-
-  /* Context Warning Card */
-  .ai-context-warning-card {
-    background: #fffbeb;
-    border: 1px solid #fde68a;
-    border-left: 4px solid #f59e0b;
-    border-radius: 8px;
-    padding: 10px 12px;
-    font-size: 12px;
-    color: #92400e;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    margin: 4px 0;
-    box-shadow: 0 1px 3px rgba(0,0,0,0.05);
-    animation: chatSlideIn 0.2s ease-out;
-  }
-
-  .ai-warning-header {
-    display: flex;
-    align-items: center;
     gap: 6px;
+    min-width: 34px;
+    height: 34px;
+    margin: 0;
+    padding: 0 7px;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: #d7ebf7;
+    font-size: 13px;
     font-weight: 700;
   }
 
-  .ai-warning-btn-row {
-    display: flex;
-    justify-content: flex-end;
-  }
-
-  .ai-warning-reset-btn {
-    background: #f59e0b;
+  #ai-chat-panel .ai-chat-btn-action:hover {
+    background: rgba(127, 179, 209, 0.18);
     color: #ffffff;
-    border: none;
-    border-radius: 12px;
-    padding: 4px 12px;
-    font-size: 11.5px;
-    font-weight: 600;
-    cursor: pointer;
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    transition: background 0.2s ease;
   }
 
-  .ai-warning-reset-btn:hover {
-    background: #d97706;
+  #ai-chat-panel .ai-icon {
+    flex: none;
+    width: 18px;
+    height: 18px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
 
-  /* Page Awareness Context Bar */
-  .ai-page-context-bar {
-    background: #e0f2fe;
-    color: #0369a1;
-    padding: 8px 14px;
-    font-size: 12px;
-    font-weight: 600;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    border-bottom: 1px solid #bae6fd;
+  #ai-chat-panel:not(.ai-talking) #ai-chat-reset-btn {
+    display: none;
   }
 
-  .ai-page-context-btn {
-    background: #0284c7;
+  /* Opening scene: gives its height to the conversation with the first question */
+  .ai-scene {
+    position: relative;
+    flex: none;
+    height: 246px;
+    overflow: hidden;
+    background: radial-gradient(260px 200px at 50% 40%, var(--ai-navy-scene, #0b4a72) 0%, #11304a 46%, var(--ai-band-bottom) 100%);
+    background-color: var(--ai-band-bottom);
+    color: #d7ebf7;
+    text-align: center;
+    transition: height 0.38s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.25s ease, visibility 0.38s;
+  }
+
+  .ai-talking .ai-scene {
+    height: 0;
+    opacity: 0;
+    visibility: hidden;
+  }
+
+  .ai-scene .ai-char {
+    position: absolute;
+    left: 50%;
+    top: 16px;
+    width: 128px;
+    margin-left: -64px;
+  }
+
+  .ai-scene-word {
+    position: absolute;
+    font-family: var(--ai-heading);
+    font-weight: 500;
+    line-height: 1;
+    color: #7fb3d1;
+    white-space: nowrap;
+  }
+
+  #ai-chat-panel .ai-scene h2 {
+    position: absolute;
+    left: 20px;
+    right: 20px;
+    bottom: 44px;
+    margin: 0;
+    font-family: var(--ai-heading);
+    font-size: 22px;
+    font-weight: 500;
+    line-height: 1.25;
     color: #ffffff;
-    border: none;
-    border-radius: 12px;
-    padding: 3px 10px;
-    font-size: 11px;
-    font-weight: 600;
-    cursor: pointer;
-    transition: background 0.2s ease;
   }
 
-  .ai-page-context-btn:hover {
-    background: #0369a1;
+  #ai-chat-panel .ai-scene p {
+    position: absolute;
+    left: 20px;
+    right: 20px;
+    bottom: 17px;
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.4;
+    color: #d7ebf7;
   }
 
-  /* Chat Messages Container */
+  /* Conversation */
   .ai-chat-messages {
+    position: relative;
     flex: 1;
-    padding: 16px;
-    overflow-y: auto;
+    min-height: 0;
     display: flex;
     flex-direction: column;
+    gap: 18px;
+    padding: 18px 16px 20px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--ai-control) transparent;
+  }
+
+  /* While the character moves in from the opening view, the list does not cut it off. */
+  .ai-chat-messages.ai-moving-in {
+    overflow: visible;
+  }
+
+  .ai-starters {
+    display: flex;
+    flex-direction: column;
+    margin: -8px 0 0;
+  }
+
+  #ai-chat-panel .ai-starter {
+    display: flex;
+    align-items: center;
     gap: 12px;
-    background: rgba(248, 250, 252, 0.5);
+    width: 100%;
+    min-height: 50px;
+    margin: 0;
+    padding: 8px 6px;
+    border: 0;
+    border-bottom: 1px solid var(--ai-line);
+    background: transparent;
+    color: var(--ai-ink);
+    font-size: 15px;
+    line-height: 1.35;
+    text-align: left;
+  }
+
+  #ai-chat-panel .ai-starter:last-child {
+    border-bottom: 0;
+  }
+
+  #ai-chat-panel .ai-starter .ai-icon {
+    color: var(--ai-rim);
+    transition: transform 0.2s ease;
+  }
+
+  #ai-chat-panel .ai-starter:hover {
+    background: var(--ai-tint);
+    color: var(--ai-link);
+  }
+
+  #ai-chat-panel .ai-starter:hover .ai-icon {
+    transform: translateY(-2px);
   }
 
   .ai-msg {
-    max-width: 88%;
-    padding: 10px 14px;
-    border-radius: 14px;
-    font-size: 13.5px;
-    line-height: 1.55;
-    word-break: break-word;
-  }
-
-  .ai-msg p {
-    margin: 0 0 8px 0;
-  }
-
-  .ai-msg p:last-child {
-    margin-bottom: 0;
-  }
-
-  .ai-msg ul,
-  .ai-msg ol {
-    margin: 4px 0 8px 18px;
-    padding: 0;
-  }
-
-  .ai-msg h3,
-  .ai-msg h4 {
-    margin: 8px 0 4px 0;
-    font-size: 14px;
-    font-weight: 700;
+    max-width: 100%;
+    overflow-wrap: anywhere;
   }
 
   .ai-msg-user {
     align-self: flex-end;
-    background: #4f46e5;
+    max-width: 86%;
+    padding: 9px 14px;
+    border-radius: 14px 14px 4px 14px;
+    background: var(--ai-navy);
     color: #ffffff;
-    border-bottom-right-radius: 4px;
+    white-space: pre-wrap;
+  }
+
+  .ai-msg-user.ai-new {
+    animation: aiAsk 0.26s cubic-bezier(0.2, 0.9, 0.3, 1);
+  }
+
+  @keyframes aiAsk {
+    from { transform: translateY(22px); opacity: 0; }
   }
 
   .ai-msg-assistant {
-    align-self: flex-start;
-    background: #ffffff;
-    color: #1e293b;
-    border: 1px solid #e2e8f0;
-    border-bottom-left-radius: 4px;
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.04);
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr);
+    column-gap: 10px;
+    align-items: start;
   }
 
-  .ai-msg-assistant h1,
-  .ai-msg-assistant h2,
-  .ai-msg-assistant h3,
-  .ai-msg-assistant h4 {
-    margin: 0.6em 0 0.3em;
-    line-height: 1.3;
-  }
-
-  .ai-msg-assistant p {
-    margin: 0.4em 0;
-  }
-
-  .ai-msg-assistant ul {
-    margin: 0.4em 0;
-    padding-left: 1.2em;
-  }
-
-  .ai-msg-assistant blockquote {
-    margin: 0.4em 0;
-    padding-left: 0.7em;
-    border-left: 3px solid #cbd5e1;
-    color: #334155;
-  }
-
-  .ai-msg-assistant pre {
-    margin: 0.4em 0;
-    padding: 8px;
-    overflow-x: auto;
-    background: #f8fafc;
-    border-radius: 6px;
-  }
-
-  .ai-msg-assistant table {
-    width: 100%;
-    margin: 0.4em 0;
-    border-collapse: collapse;
-    font-size: 12px;
-  }
-
-  .ai-msg-assistant th,
-  .ai-msg-assistant td {
-    border: 1px solid #e2e8f0;
-    padding: 4px 6px;
-    text-align: left;
-    vertical-align: top;
-  }
-
-  .ai-msg-assistant a {
-    color: #4338ca;
-  }
-
-  .ai-msg-sources {
-    margin-top: 8px;
-    padding-top: 8px;
-    border-top: 1px dashed #cbd5e1;
-  }
-
-  .ai-msg-sources-title {
-    font-size: 11px;
-    font-weight: 600;
-    color: #64748b;
-    margin-bottom: 4px;
-  }
-
-  .ai-chip {
-    display: inline-block;
-    background: #e0e7ff;
-    color: #3730a3;
-    padding: 4px 10px;
-    border-radius: 12px;
-    font-size: 11.5px;
-    margin-right: 6px;
-    margin-bottom: 6px;
-    text-decoration: none;
-    font-weight: 600;
-    transition: background 0.2s ease;
-  }
-
-  .ai-chip:hover {
-    background: #c7d2fe;
-    text-decoration: underline;
-  }
-
-  /* Thinking indicator: a neon infinity loop with a travelling highlight and a shimmering status line */
-  .ai-msg-thinking {
-    background: #0b1020;
-    border-color: #1e1b4b;
-    box-shadow: 0 4px 18px rgba(79, 70, 229, 0.25);
-  }
-
-  .ai-thinking {
-    display: flex;
+  .ai-msg-assistant.ai-msg-thinking {
+    grid-template-columns: 76px minmax(0, 1fr);
     align-items: center;
-    gap: 12px;
-    padding: 2px 2px;
   }
 
-  .ai-thinking-loop {
-    width: 66px;
-    height: 30px;
-    flex: none;
-    overflow: visible;
-    filter: drop-shadow(0 0 4px rgba(56, 189, 248, 0.55)) drop-shadow(0 0 8px rgba(217, 70, 239, 0.35));
-    animation: aiLoopBreathe 2.4s ease-in-out infinite;
+  .ai-msg-body {
+    min-width: 0;
+    padding-top: 7px;
   }
 
-  .ai-thinking-loop .ai-loop-base {
-    fill: none;
-    stroke-width: 4;
-    stroke-linecap: round;
-    opacity: 0.35;
+  .ai-msg-thinking .ai-msg-body {
+    padding-top: 0;
   }
 
-  .ai-thinking-loop .ai-loop-glow {
-    fill: none;
-    stroke-width: 4.5;
-    stroke-linecap: round;
-    stroke-dasharray: 46 154;
-    animation: aiLoopTravel 1.6s linear infinite;
+  /* While the answer is written out, words that are not there yet take no room. */
+  #ai-chat-panel .ai-wait {
+    display: none;
   }
 
-  @keyframes aiLoopTravel {
-    from { stroke-dashoffset: 200; }
-    to { stroke-dashoffset: 0; }
+  .ai-word-new {
+    animation: aiWord 0.46s cubic-bezier(0.2, 0.7, 0.3, 1);
   }
 
-  @keyframes aiLoopBreathe {
-    0%, 100% { transform: scale(1); }
-    50% { transform: scale(1.06); }
+  @keyframes aiWord {
+    from { opacity: 0; color: var(--ai-rim); filter: blur(3px); }
   }
 
+  /* Status line: a light band travels along the text */
   .ai-thinking-status {
-    font-size: 13px;
-    font-weight: 600;
-    letter-spacing: 0.01em;
-    background: linear-gradient(90deg, #94a3b8 0%, #94a3b8 35%, #67e8f9 45%, #c4b5fd 52%, #f0abfc 58%, #94a3b8 68%, #94a3b8 100%);
-    background-size: 250% auto;
+    display: inline-block;
+    font-size: 15px;
+    font-weight: 700;
     color: transparent;
+    background: linear-gradient(90deg, var(--ai-muted) 0%, var(--ai-muted) 38%, var(--ai-rim) 50%, var(--ai-muted) 62%, var(--ai-muted) 100%);
+    background-size: 260% auto;
     -webkit-background-clip: text;
     background-clip: text;
-    animation: aiStatusShimmer 2.2s linear infinite;
+    animation: aiStatusShimmer 2.4s linear infinite;
     transition: opacity 0.25s ease;
   }
 
@@ -478,95 +536,428 @@
 
   @keyframes aiStatusShimmer {
     from { background-position: 100% center; }
-    to { background-position: -150% center; }
+    to { background-position: -160% center; }
   }
 
-  @media (prefers-reduced-motion: reduce) {
-    .ai-thinking-loop,
-    .ai-thinking-loop .ai-loop-glow,
-    .ai-thinking-status {
-      animation: none;
-    }
+  /* Answer text */
+  #ai-chat-panel .ai-answer > :first-child { margin-top: 0; }
+  #ai-chat-panel .ai-answer > :last-child { margin-bottom: 0; }
 
-    .ai-thinking-loop .ai-loop-glow {
-      stroke-dasharray: none;
-      opacity: 0.9;
-    }
-
-    .ai-thinking-status {
-      color: #c4b5fd;
-      background: none;
-    }
+  #ai-chat-panel .ai-answer p {
+    margin: 0 0 10px;
+    font-size: inherit;
+    line-height: inherit;
+    color: inherit;
   }
 
-  /* Beta badge and the notice under the input */
-  .ai-beta-badge {
-    display: inline-block;
-    padding: 2px 7px;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.22);
-    border: 1px solid rgba(255, 255, 255, 0.45);
-    color: #ffffff;
-    font-size: 10px;
+  #ai-chat-panel .ai-answer h1,
+  #ai-chat-panel .ai-answer h2,
+  #ai-chat-panel .ai-answer h3,
+  #ai-chat-panel .ai-answer h4 {
+    margin: 16px 0 6px;
+    font-family: var(--ai-heading);
+    font-size: 16px;
+    font-weight: 500;
+    line-height: 1.35;
+    color: var(--ai-link);
+  }
+
+  #ai-chat-panel .ai-answer ul,
+  #ai-chat-panel .ai-answer ol {
+    margin: 0 0 10px;
+    padding: 0 0 0 22px;
+  }
+
+  #ai-chat-panel .ai-answer ul { list-style: disc; }
+  #ai-chat-panel .ai-answer ol { list-style: decimal; }
+
+  #ai-chat-panel .ai-answer li {
+    margin: 0 0 5px;
+    padding: 0 0 0 2px;
+  }
+
+  #ai-chat-panel .ai-answer li::marker {
+    color: var(--ai-rim);
     font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+  }
+
+  #ai-chat-panel .ai-answer a {
+    color: var(--ai-link);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  #ai-chat-panel .ai-answer blockquote {
+    margin: 0 0 10px;
+    padding: 8px 12px;
+    border: 0;
+    border-radius: 8px;
+    background: var(--ai-tint);
+    color: inherit;
+    overflow: visible;
+  }
+
+  #ai-chat-panel .ai-answer blockquote::before,
+  #ai-chat-panel .ai-answer pre::before {
+    content: none;
+  }
+
+  #ai-chat-panel .ai-answer code {
+    padding: 1px 5px;
+    border: 0;
+    border-radius: 4px;
+    background: var(--ai-tint);
+    color: inherit;
+    font-size: 13px;
+  }
+
+  #ai-chat-panel .ai-answer pre {
+    margin: 0 0 10px;
+    padding: 10px 12px;
+    border: 0;
+    border-radius: 8px;
+    background: var(--ai-tint);
+    color: inherit;
+    overflow-x: auto;
+  }
+
+  #ai-chat-panel .ai-answer pre code {
+    padding: 0;
+    background: transparent;
+  }
+
+  #ai-chat-panel .ai-answer hr {
+    height: 1px;
+    margin: 12px 0;
+    border: 0;
+    background: var(--ai-line);
+  }
+
+  #ai-chat-panel .ai-answer table {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    margin: 0 0 10px;
+    overflow-x: auto;
+    border-collapse: collapse;
+    font-size: 13px;
+    line-height: 1.45;
+    overflow-wrap: normal;
+  }
+
+  #ai-chat-panel .ai-answer thead,
+  #ai-chat-panel .ai-answer th,
+  #ai-chat-panel .ai-answer td,
+  #ai-chat-panel .ai-answer tr {
+    background: transparent;
+  }
+
+  #ai-chat-panel .ai-answer th,
+  #ai-chat-panel .ai-answer td {
+    min-width: 84px;
+    padding: 6px 10px 6px 0;
+    border: 0;
+    border-bottom: 1px solid var(--ai-line);
+    background: transparent;
+    text-align: left;
+    vertical-align: top;
+  }
+
+  #ai-chat-panel .ai-answer th {
+    font-weight: 700;
+    color: var(--ai-link);
+  }
+
+  .ai-problem {
+    margin: 0;
+  }
+
+  /* Sources and answer actions */
+  .ai-msg-sources {
+    margin-top: 14px;
+    border-top: 1px solid var(--ai-line);
+  }
+
+  .ai-msg-sources-title {
+    padding: 9px 0 3px;
+    font-size: 13px;
+    color: var(--ai-muted);
+  }
+
+  #ai-chat-panel .ai-source {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    padding: 5px 0;
+    font-size: 14px;
+    font-weight: 700;
     line-height: 1.4;
+    color: var(--ai-link);
+    text-decoration: none;
+  }
+
+  #ai-chat-panel div.ai-source {
+    color: inherit;
+  }
+
+  #ai-chat-panel a.ai-source:hover span {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  #ai-chat-panel .ai-source .ai-icon {
+    width: 16px;
+    height: 16px;
+    margin-top: 2px;
+    color: var(--ai-rim);
+  }
+
+  .ai-arrive {
+    animation: aiArrive 0.34s cubic-bezier(0.2, 0.9, 0.3, 1) backwards;
+  }
+
+  @keyframes aiArrive {
+    from { transform: translateX(-10px); opacity: 0; }
+  }
+
+  .ai-msg-actions {
+    display: flex;
+    gap: 4px;
+    margin: 6px 0 0 -8px;
+  }
+
+  #ai-chat-panel .ai-quiet-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 32px;
+    margin: 0;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--ai-muted);
+    font-size: 13px;
+    font-weight: 700;
+  }
+
+  #ai-chat-panel .ai-quiet-btn .ai-icon {
+    width: 16px;
+    height: 16px;
+  }
+
+  #ai-chat-panel .ai-quiet-btn:hover {
+    background: var(--ai-tint);
+    color: var(--ai-link);
+  }
+
+  .ai-context-warning-card {
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: #fff6e0;
+    color: #6b4a0e;
+    font-size: 14px;
+    line-height: 1.45;
+  }
+
+  html.dark-mode .ai-context-warning-card {
+    background: #3a2f16;
+    color: #f3dfb4;
+  }
+
+  #ai-chat-panel .ai-warning-reset-btn {
+    display: block;
+    margin: 8px 0 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font-size: 14px;
+    font-weight: 700;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  /* Composer */
+  .ai-composer {
+    flex: none;
+    padding: 0 12px;
+  }
+
+  .ai-page-context-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 4px 6px;
+    font-size: 13px;
+    line-height: 1.4;
+    color: var(--ai-muted);
+  }
+
+  .ai-page-context-bar .ai-page-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  #ai-chat-panel .ai-page-context-btn {
+    flex: none;
+    min-height: 28px;
+    margin: 0;
+    padding: 0 6px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--ai-link);
+    font-size: 13px;
+    font-weight: 700;
+  }
+
+  #ai-chat-panel .ai-page-context-btn:hover {
+    background: var(--ai-tint);
+  }
+
+  #ai-chat-panel:not(.ai-talking) .ai-page-context-bar {
+    display: none !important;
+  }
+
+  .ai-chat-input-bar {
+    display: flex;
+    align-items: flex-end;
+    gap: 6px;
+    padding: 5px;
+    border: 1.5px solid var(--ai-control);
+    border-radius: 14px;
+    background: var(--ai-surface);
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+
+  .ai-chat-input-bar:focus-within {
+    border-color: var(--ai-rim);
+    box-shadow: 0 0 0 3px rgba(63, 139, 184, 0.22);
+  }
+
+  #ai-chat-panel #ai-chat-input {
+    flex: 1;
+    min-width: 0;
+    height: 38px;
+    max-height: 150px;
+    margin: 0;
+    padding: 8px 9px;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--ai-ink);
+    font-family: inherit;
+    font-size: 15px;
+    line-height: 22px;
+    resize: none;
+    overflow-y: auto;
+    box-shadow: none;
+  }
+
+  #ai-chat-panel #ai-chat-input::placeholder {
+    color: var(--ai-muted);
+    opacity: 1;
+  }
+
+  #ai-chat-panel #ai-chat-send-btn {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 38px;
+    height: 38px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 10px;
+    background: var(--ai-action);
+    color: #ffffff;
+    transition: background 0.15s ease, transform 0.15s ease;
+  }
+
+  #ai-chat-panel #ai-chat-send-btn:hover {
+    background: var(--ai-action-hover);
+  }
+
+  #ai-chat-panel #ai-chat-send-btn:active {
+    transform: scale(0.94);
+  }
+
+  #ai-chat-panel #ai-chat-send-btn:disabled {
+    background: var(--ai-tint);
+    color: var(--ai-muted);
+    cursor: default;
+    transform: none;
   }
 
   .ai-chat-disclaimer {
-    padding: 0 14px 10px;
-    background: #ffffff;
-    color: #64748b;
-    font-size: 11px;
+    flex: none;
+    padding: 7px 16px 10px;
+    color: var(--ai-muted);
+    font-size: 12px;
     line-height: 1.4;
     text-align: center;
   }
 
-  /* Chat Input Area */
-  .ai-chat-input-bar {
-    padding: 12px 14px;
-    background: #ffffff;
-    border-top: 1px solid #e2e8f0;
-    display: flex;
-    gap: 8px;
+  @media (max-width: 600px) {
+    #ai-chat-panel,
+    #ai-chat-panel.ai-wide {
+      left: 0 !important;
+      top: 0 !important;
+      right: 0 !important;
+      bottom: 0 !important;
+      width: 100%;
+      height: 100%;
+      height: 100dvh;
+      max-width: none;
+      max-height: none;
+      border: 0;
+      border-radius: 0;
+    }
+
+    #ai-chat-panel #ai-chat-input {
+      font-size: 16px;
+    }
+
+    #ai-chat-panel #ai-chat-size-btn {
+      display: none;
+    }
   }
 
-  .ai-chat-input-bar input {
-    flex: 1;
-    padding: 10px 14px;
-    border: 1px solid #cbd5e1;
-    border-radius: 20px;
-    font-size: 13.5px;
-    outline: none;
-    background: #f8fafc;
-    color: #1e293b;
+  @media (max-height: 560px) {
+    .ai-scene {
+      height: 104px;
+    }
+
+    .ai-scene .ai-char,
+    .ai-scene-word {
+      display: none;
+    }
   }
 
-  .ai-chat-input-bar input:focus {
-    border-color: #4f46e5;
-    background: #ffffff;
+  @media print {
+    #ai-search-fab,
+    #ai-chat-panel {
+      display: none !important;
+    }
   }
 
-  .ai-chat-input-bar button {
-    background: #4f46e5;
-    color: white;
-    border: none;
-    border-radius: 20px;
-    padding: 0 16px;
-    font-weight: 600;
-    font-size: 13px;
-    cursor: pointer;
-    transition: background 0.2s ease;
-  }
+  @media (prefers-reduced-motion: reduce) {
+    #ai-chat-panel,
+    #ai-chat-panel *,
+    #ai-search-fab {
+      animation: none !important;
+      transition: none !important;
+    }
 
-  .ai-chat-input-bar button:hover {
-    background: #4338ca;
-  }
-
-  .ai-chat-input-bar button:disabled {
-    opacity: 0.6;
-    cursor: not-allowed;
+    .ai-thinking-status {
+      color: var(--ai-muted);
+      background: none;
+    }
   }
 </style>
 
@@ -577,40 +968,53 @@
       ? json_encode(['scope_ref' => $scopeRef])
       : json_encode(['payload' => $tokenPayloadJson, 'sig' => $tokenSignature]) !!};
     const SERVER_ACTIVE_PAGE = {!! json_encode($activePageData) !!};
+    const CHAT_OWNER = {!! json_encode($bookstackUser ? (string) $bookstackUser->id : '') !!};
 
     // i18n:start
     // The widget is English only.
     const WIDGET_TEXTS = {
       en: {
-        fab: "✨ Ask AI & Summarize",
-        title: "✨ BookStack AI Assistant",
+        fab: "Ask AI",
+        fabTitle: "Open the BookStack assistant",
+        title: "BookStack assistant",
         beta: "Beta",
-        newChat: "🔄 New Chat",
-        newChatTitle: "Start New Chat",
+        newChat: "New chat",
+        newChatTitle: "Clear this conversation and start again",
+        expand: "Make the window larger",
+        shrink: "Make the window smaller",
         close: "Close",
-        activePage: "📄 Active Page: ...",
-        summarize: "⚡ Summarize",
-        greeting: "Hello! Ask me anything about the BookStack pages you can access, or ask for a summary of a page.",
-        reset: "Chat session has been reset. How can I help you with your BookStack documentation today?",
+        sceneTitle: "What are you looking for?",
+        greeting: "Ask in any language. I read the pages you can open.",
+        startSummary: "Summarize this page",
+        startBooks: "Which books can I read here?",
+        startHelp: "What can you help me with?",
+        activePage: "Open page: {title}",
+        summarize: "Summarize",
         placeholder: "Ask a question...",
+        inputLabel: "Your question. Press Enter to send, Shift and Enter for a new line.",
         send: "Send",
         disclaimer: "AI can make mistakes. Check important information in the cited pages.",
-        loginTitle: "Authentication Required:",
-        loginBody: "Please log in to your BookStack account to use the AI Assistant.",
-        thinking: ["Thinking", "Searching your documents", "Reading the relevant pages", "Checking the details", "Writing the answer"],
-        auth: "Your session or permissions could not be verified. Please refresh the page and try again.",
-        unavailable: "The assistant cannot answer right now. Please try again in a few seconds.",
+        login: "Sign in to BookStack to use the assistant.",
+        thinking: ["Thinking", "Searching your pages", "Reading the relevant pages", "Checking the details", "Writing the answer"],
+        thinkingLong: "Still working on it",
+        auth: "Your session or permissions could not be verified. Refresh the page and try again.",
+        unavailable: "The assistant cannot answer right now. Try again in a few seconds.",
         busy: "The assistant is experiencing high traffic right now. Please try again in a minute.",
-        timeout: "The response took too long. Please try again.",
+        timeout: "The response took too long. Try again.",
         errorCode: "(Error code: {code})",
-        serviceError: "Service error ({status}). Please try again.",
-        network: "Could not reach the assistant. Please check your connection and try again.",
-        noAnswer: "No answer was returned. Please try rephrasing your question.",
-        sources: "📌 Cited Articles:",
-        article: "Article",
-        lengthTitle: "Conversation Length Notice",
-        lengthBody: "This conversation has reached an extended length ({count} questions). To ensure the highest speed, accuracy, and topic focus, starting a new chat session is recommended.",
-        startNewChat: "🔄 Start New Chat",
+        serviceError: "Service error ({status}). Try again.",
+        network: "Could not reach the assistant. Check your connection and try again.",
+        interrupted: "This question was interrupted before the answer arrived.",
+        noAnswer: "No answer was returned. Try asking in different words.",
+        retry: "Try again",
+        refresh: "Refresh the page",
+        copy: "Copy",
+        copied: "Copied",
+        copyFailed: "Could not copy",
+        sources: "Sources",
+        article: "Page",
+        lengthBody: "This conversation is long ({count} questions). A new chat gives faster and more focused answers.",
+        startNewChat: "Start a new chat",
         summarizePrompt: "Summarize the active page and list its key steps"
       }
     };
@@ -642,79 +1046,769 @@
       return fallback;
     }
 
-    // Thinking indicator ----------------------------------------------------------------------------------------
-    let thinkingSeq = 0;
+    // The assistant's character ----------------------------------------------------------------------------------
+    // The liquid speech bubble of cApStAn Tools with its own symbol: the water inside takes the shape of an open
+    // book and the eyes read it. States: idle, reading (thinking), answering, done, trouble.
+    // Nothing here is a recorded loop. Springs move the body and the face, a small wave model moves the water, and
+    // the states only push them, so every change flows on from the movement before it.
+    const BUBBLE = "M260 86C355 84 432 142 434 226C436 312 366 372 274 372C252 372 232 370 214 365C190 392 150 418 112 424C132 398 142 368 140 342C104 312 86 272 86 230C86 144 165 88 260 86Z";
+    const BUBBLE_POINTS = [];
+    BUBBLE.replace(/(-?[\d.]+) (-?[\d.]+)/g, function (_, x, y) {
+      const dx = x - 260;
+      const dy = y - 229;
+      BUBBLE_POINTS.push({ dx: dx, dy: dy, angle: Math.atan2(dy, dx), tail: x < 235 ? Math.max(0, (y - 340) / 84) : 0 });
+    });
+    const POSES = {
+      idle: { level: 304, book: 1, wave: 0.5, open: 1, smile: 0.8, joy: 0, sad: 0, rise: 0.12 },
+      reading: { level: 303, book: 1.14, wave: 0.35, open: 0.84, smile: 0.35, joy: 0, sad: 0, rise: 0.2 },
+      answering: { level: 292, book: 0.84, wave: 1, open: 1.06, smile: 0.95, joy: 0, sad: 0, rise: 1 },
+      done: { level: 299, book: 1.06, wave: 0.8, open: 1, smile: 1.3, joy: 1, sad: 0, rise: 0.8 },
+      trouble: { level: 330, book: 0.42, wave: 0.3, open: 0.9, smile: -0.75, joy: 0, sad: 1, rise: 0 }
+    };
+    const COLUMNS = 25; // of the wave model, from x = 68 to x = 452
+    const stillMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const characters = new Set();
+    const attention = { x: 0, y: 0, until: 0 };
+    let characterSeq = 0;
+    let characterFrame = 0;
+    let characterClock = 0;
 
-    function startThinking(container) {
-      const id = "ai-loop-grad-" + (++thinkingSeq);
-      const loop = "M 20 20 C 20 9 34 9 50 20 C 66 31 80 31 80 20 C 80 9 66 9 50 20 C 34 31 20 31 20 20 Z";
-      container.classList.add("ai-msg-thinking");
-      container.innerHTML = `
-        <div class="ai-thinking" role="status" aria-live="polite">
-          <svg class="ai-thinking-loop" viewBox="10 4 80 32" aria-hidden="true" focusable="false">
-            <defs>
-              <linearGradient id="${id}" x1="10" y1="20" x2="90" y2="20" gradientUnits="userSpaceOnUse">
-                <stop offset="0" stop-color="#22d3ee"></stop>
-                <stop offset="0.5" stop-color="#6366f1"></stop>
-                <stop offset="1" stop-color="#d946ef"></stop>
-                <animateTransform attributeName="gradientTransform" type="rotate" from="0 50 20" to="360 50 20" dur="4s" repeatCount="indefinite"></animateTransform>
-              </linearGradient>
-            </defs>
-            <path class="ai-loop-base" d="${loop}" stroke="url(#${id})"></path>
-            <path class="ai-loop-glow" d="${loop}" stroke="url(#${id})" pathLength="200"></path>
-          </svg>
-          <span class="ai-thinking-status"></span>
-        </div>
-      `;
-      const status = container.querySelector(".ai-thinking-status");
+    function createCharacter(host, options) {
+      const settings = options || {};
+      const small = settings.small === true;
+      const id = "ai-char-" + (++characterSeq);
+      const leaf = `
+              <g data-part="leaf">
+                <path data-part="leaf-shadow" fill="#00253c"></path>
+                <path data-part="leaf-page" fill="url(#${id}-page)" stroke="#7fb3d1" stroke-width="${small ? 4 : 2.5}" stroke-linejoin="round"></path>
+                <path data-part="leaf-lines" fill="none" stroke="#a3c9e0" stroke-width="${small ? 9 : 6}" stroke-linecap="round"></path>
+                <path data-part="leaf-shade" fill="#0b4a72"></path>
+              </g>`;
+      host.classList.add("ai-char");
+      host.setAttribute("aria-hidden", "true");
+      host.innerHTML = `
+        <svg viewBox="66 64 390 376" focusable="false">
+          <defs>
+            <radialGradient id="${id}-glass" cx="40%" cy="22%" r="86%">
+              <stop offset="0" stop-color="#ffffff"></stop>
+              <stop offset="0.5" stop-color="#e6f3fb"></stop>
+              <stop offset="1" stop-color="#a5cde6"></stop>
+            </radialGradient>
+            <linearGradient id="${id}-water" gradientUnits="userSpaceOnUse" x1="0" y1="236" x2="0" y2="410">
+              <stop offset="0" stop-color="#4f9cc9"></stop>
+              <stop offset="0.38" stop-color="#1f719f"></stop>
+              <stop offset="1" stop-color="#003f66"></stop>
+            </linearGradient>
+            <radialGradient id="${id}-edge" gradientUnits="userSpaceOnUse" cx="246" cy="208" r="196">
+              <stop offset="0.7" stop-color="#003a5c" stop-opacity="0"></stop>
+              <stop offset="1" stop-color="#003a5c" stop-opacity="0.34"></stop>
+            </radialGradient>
+            <radialGradient id="${id}-light">
+              <stop offset="0" stop-color="#bfe3f7" stop-opacity="0.55"></stop>
+              <stop offset="1" stop-color="#bfe3f7" stop-opacity="0"></stop>
+            </radialGradient>
+            <radialGradient id="${id}-page" gradientUnits="userSpaceOnUse" cx="260" cy="320" r="150">
+              <stop offset="0" stop-color="#a9cbe0"></stop>
+              <stop offset="0.3" stop-color="#eaf5fc"></stop>
+              <stop offset="1" stop-color="#ffffff"></stop>
+            </radialGradient>
+            <clipPath id="${id}-clip"><path data-part="shape" d="${BUBBLE}"></path></clipPath>
+          </defs>
+          <g data-part="body">
+            <path data-part="shape" d="${BUBBLE}" fill="url(#${id}-glass)"></path>
+            <g clip-path="url(#${id}-clip)">
+              <path data-part="back" fill="#ffffff" stroke="#7fb3d1" stroke-width="5"></path>
+              <path data-part="middle" fill="none" stroke="#a9cbe0" stroke-width="${small ? 0 : 2.5}"></path>
+              <path data-part="front" fill="url(#${id}-water)"></path>
+              <ellipse data-part="light" cy="352" rx="104" ry="40" fill="url(#${id}-light)"></ellipse>
+              <path data-part="shine" fill="none" stroke="#cfeafa" stroke-width="${small ? 6 : 4}" stroke-linecap="round" opacity="0.75"></path>
+              <path data-part="lines" fill="none" stroke="#d7ebf7" stroke-width="${small ? 13 : 8}" stroke-linecap="round" opacity="0.7"></path>
+              ${'<circle data-part="drop" fill="#ffffff"></circle>'.repeat(5)}
+              ${leaf}${leaf}
+              <rect x="60" y="60" width="400" height="390" fill="url(#${id}-edge)"></rect>
+            </g>
+            <path class="ai-char-rim" data-part="shape" d="${BUBBLE}" fill="none"></path>
+            <g data-part="gloss" fill="none" stroke="#ffffff" stroke-linecap="round">
+              <path d="M126 180C143 140 183 119 226 114" stroke-width="13" opacity="0.92"></path>
+              <path d="M396 268C388 296 370 318 346 332" stroke-width="7" opacity="0.32"></path>
+            </g>
+            <g data-part="cheeks" fill="#5da3cc"><ellipse cx="172" cy="216" rx="17" ry="10"></ellipse><ellipse cx="348" cy="216" rx="17" ry="10"></ellipse></g>
+            ${'<path data-part="eye" fill="#112337" stroke="#112337" stroke-width="5" stroke-linejoin="round"></path>'.repeat(2)}
+            ${'<g data-part="glint" fill="#ffffff"><circle cx="6" cy="-9" r="6.5"></circle><circle cx="-6" cy="9" r="3"></circle></g>'.repeat(2)}
+            <path data-part="mouth" fill="#112337" stroke="#112337" stroke-width="${small ? 11 : 8}" stroke-linecap="round" stroke-linejoin="round"></path>
+          </g>
+          <g data-part="spray" fill="#7fb3d1">${"<circle></circle>".repeat(8)}</g>
+        </svg>`;
+      const parts = {};
+      host.querySelectorAll("[data-part]").forEach(function (element) {
+        const name = element.getAttribute("data-part");
+        (parts[name] = parts[name] || []).push(element);
+      });
+      const live = settings.live !== false;
+      const character = {
+        host: host, small: small, parts: parts, live: live, calm: live ? 1 : 0, state: "idle", since: 0, time: Math.random() * 40,
+        pose: Object.assign({ eyeX: 0, eyeY: 0.1, tilt: 0, squash: 0, wobble: 0, ripple: 0, talk: 0 }, POSES.idle),
+        speed: {}, hop: 0, hopSpeed: 0, water: new Float32Array(COLUMNS), waterSpeed: new Float32Array(COLUMNS),
+        gazeX: 0, gazeY: 0.1, nextGaze: 1, nextBlink: 1.5, blink: 1, nextWord: 0, turns: 0,
+        leaves: parts["leaf-page"].map(function () { return { progress: 1, wait: 0 }; }),
+        bubbles: parts.drop.map(function (_, index) { return { x: 170 + index * 48, y: 410 + index * 34, r: 5 + index % 3 * 2.5 }; }),
+        spray: Array.from(parts.spray[0].children).map(function () { return { life: 0, x: 0, y: 0, vx: 0, vy: 0, r: 0 }; })
+      };
+      character.set = function (state) {
+        if (character.state === state && state !== "done") return;
+        character.state = state;
+        character.since = 0;
+        character.turns = 0;
+        if (stillMotion.matches || !character.live) {
+          if (state === "done") character.state = "idle";
+          settleCharacter(character);
+          return;
+        }
+        if (state === "reading") push(character, "tilt", 0.5);
+        if (state === "answering") {
+          push(character, "tilt", 1.3);
+          push(character, "wobble", 0.5);
+          splash(character, 190, -150);
+        }
+        if (state === "trouble") {
+          push(character, "tilt", -2);
+          push(character, "wobble", -0.7);
+          splash(character, 260, 160);
+        }
+        wakeCharacters();
+      };
+      // One written word: the mouth opens and the water feels it.
+      character.speak = function () {
+        if (character.time < character.nextWord) return;
+        character.nextWord = character.time + 0.1 + Math.random() * 0.07;
+        push(character, "talk", 17 + Math.random() * 13);
+        splash(character, 130 + Math.random() * 260, -34 - Math.random() * 30);
+      };
+      character.setLive = function (isLive) {
+        character.live = isLive;
+        if (stillMotion.matches) settleCharacter(character);
+        else wakeCharacters();
+      };
+      settleCharacter(character);
+      characters.add(character);
+      wakeCharacters();
+      return character;
+    }
+
+    function push(character, key, speed) {
+      character.speed[key] = (character.speed[key] || 0) + speed;
+    }
+
+    function pull(character, key, goal, stiffness, damping, dt) {
+      const speed = character.speed[key] || 0;
+      character.speed[key] = speed + ((goal - character.pose[key]) * stiffness - speed * damping) * dt;
+      character.pose[key] += character.speed[key] * dt;
+    }
+
+    function splash(character, x, speed) {
+      for (let i = 0; i < COLUMNS; i++) {
+        const distance = (68 + i * 16 - x) / 34;
+        character.waterSpeed[i] += speed * Math.exp(-distance * distance);
+      }
+    }
+
+    function sprayDrops(character) {
+      character.spray.forEach(function (drop, index) {
+        const side = index % 2 ? 1 : -1;
+        drop.life = 1;
+        drop.x = 260 + side * (120 + Math.random() * 40);
+        drop.y = 330 + Math.random() * 24;
+        drop.vx = side * (50 + Math.random() * 120);
+        drop.vy = -190 - Math.random() * 190;
+        drop.r = (character.small ? 9 : 5) + Math.random() * 5;
+      });
+    }
+
+    // The two pages of the open book: a sharp dip at the spine, a crest, then a soft fall to the edge.
+    function pageHeight(x) {
+      const u = Math.abs(x - 260) / 174;
+      return 2.95 * Math.sqrt(u) * Math.exp(-1.6 * u) - 0.35;
+    }
+
+    function surface(character, x, depth) {
+      const pose = character.pose;
+      const at = Math.max(0, Math.min(COLUMNS - 1.001, (x - 68) / 16));
+      const column = Math.floor(at);
+      const wave = character.water[column] + (character.water[column + 1] - character.water[column]) * (at - column);
+      const t = character.time - depth * 0.45;
+      const ripple = 5 * Math.sin(x * 0.021 + t * 1.7) + 2.6 * Math.sin(x * 0.043 - t * 2.3);
+      // The water stays level while the glass leans.
+      return pose.level - depth * 10 - pose.book * 74 * pageHeight(x) + wave * (1 - depth * 0.25) +
+        pose.wave * character.calm * ripple - pose.tilt * 0.158 * (x - 260);
+    }
+
+    // A smooth curve through the points, without the opening move.
+    function curve(points) {
+      let path = "";
+      for (let i = 0; i < points.length - 1; i++) {
+        const a = points[Math.max(0, i - 1)];
+        const b = points[i];
+        const c = points[i + 1];
+        const d = points[Math.min(points.length - 1, i + 2)];
+        path += "C" + (b[0] + (c[0] - a[0]) / 6).toFixed(1) + " " + (b[1] + (c[1] - a[1]) / 6).toFixed(1) + " " +
+          (c[0] - (d[0] - b[0]) / 6).toFixed(1) + " " + (c[1] - (d[1] - b[1]) / 6).toFixed(1) + " " +
+          c[0].toFixed(1) + " " + c[1].toFixed(1);
+      }
+      return path;
+    }
+
+    function start(points) {
+      return "M" + points[0][0].toFixed(1) + " " + points[0][1].toFixed(1);
+    }
+
+    function bookEdge(character, depth) {
+      const left = [];
+      const right = [];
+      for (let i = 0; i <= 9; i++) {
+        const reach = 190 * (i / 9) * (i / 9);
+        left.unshift([260 - reach, surface(character, 260 - reach, depth)]);
+        right.push([260 + reach, surface(character, 260 + reach, depth)]);
+      }
+      return start(left) + curve(left) + curve(right);
+    }
+
+    function textLine(character, from, to, drop) {
+      const points = [];
+      for (let i = 0; i <= 5; i++) {
+        const x = from + (to - from) * i / 5;
+        points.push([x, surface(character, x, 0) + drop]);
+      }
+      return start(points) + curve(points);
+    }
+
+    // A page turning from right to left. It bends because its free edge lags behind the hand that turns it.
+    function drawLeaf(character, index) {
+      const parts = character.parts;
+      const progress = character.leaves[index].progress;
+      const group = parts.leaf[index];
+      if (progress <= 0 || progress >= 1) {
+        group.style.opacity = "0";
+        return;
+      }
+      const eased = progress * progress * (3 - 2 * progress);
+      const angle = Math.PI * eased;
+      const lift = Math.sin(angle);
+      const side = angle < Math.PI / 2 ? 1 : -1;
+      const spine = surface(character, 260, 0);
+      const height = 62 * (1 + 0.12 * lift);
+      const top = [];
+      for (let i = 0; i <= 8; i++) {
+        const reach = i * i / 64 * 0.5 + i / 16;
+        // Lying down, the sheet has exactly the curve of the page below it.
+        const lean = angle - 0.95 * lift * reach * (0.4 + 0.6 * reach);
+        const crest = spine + 3 - surface(character, 260 + side * 152 * reach, 0);
+        top.push([260 + 152 * reach * Math.cos(lean), spine - crest * Math.abs(Math.cos(angle)) - 98 * Math.pow(reach, 0.75) * Math.sin(lean) * lift]);
+      }
+      const lower = function (share) {
+        return top.map(function (point) { return [point[0], point[1] + height * share]; });
+      };
+      const bottom = lower(1).reverse();
+      const sheet = start(top) + curve(top) + "L" + bottom[0][0].toFixed(1) + " " + bottom[0][1].toFixed(1) + curve(bottom) + "Z";
+      const upper = lower(0.36).slice(2, 8);
+      const under = lower(0.68).slice(2, 7);
+      parts["leaf-page"][index].setAttribute("d", sheet);
+      parts["leaf-shade"][index].setAttribute("d", sheet);
+      parts["leaf-shade"][index].style.opacity = String(0.3 * lift * (side > 0 ? 0.45 : 1));
+      parts["leaf-lines"][index].setAttribute("d", start(upper) + curve(upper) + start(under) + curve(under));
+      const tip = 260 + 150 * Math.cos(angle);
+      const ground = [];
+      for (let i = 0; i <= 5; i++) {
+        const groundX = 260 + (tip - 260) * i / 5;
+        ground.push([groundX, surface(character, groundX, 0)]);
+      }
+      const back = ground.map(function (point) { return [point[0], point[1] + 64]; }).reverse();
+      parts["leaf-shadow"][index].setAttribute("d",
+        start(ground) + curve(ground) + "L" + back[0][0].toFixed(1) + " " + back[0][1].toFixed(1) + curve(back) + "Z");
+      parts["leaf-shadow"][index].style.opacity = String(0.13 * lift);
+      group.style.opacity = String(Math.min(1, progress * 7, (1 - progress) * 6));
+    }
+
+    function drawCharacter(character) {
+      const pose = character.pose;
+      const parts = character.parts;
+      const calm = character.calm;
+      const time = character.time;
+
+      const swing = -pose.tilt * 16 - (character.speed.tilt || 0) * 4;
+      const breath = 0.008 * calm * Math.sin(time * 1.8);
+      let shape = "";
+      BUBBLE_POINTS.forEach(function (point, index) {
+        const reach = 1 + breath + pose.wobble * Math.cos(2 * point.angle) + pose.ripple * Math.cos(3 * point.angle + 0.6);
+        shape += (index === 0 ? "M" : index % 3 === 1 ? "C" : " ") +
+          (260 + point.dx * reach + point.tail * swing).toFixed(1) + " " + (229 + point.dy * reach).toFixed(1);
+      });
+      parts.shape.forEach(function (element) { element.setAttribute("d", shape + "Z"); });
+
+      const front = bookEdge(character, 0);
+      parts.front[0].setAttribute("d", front + "V460H60Z");
+      parts.shine[0].setAttribute("d", front);
+      if (!character.small) parts.middle[0].setAttribute("d", bookEdge(character, 1));
+      parts.back[0].setAttribute("d", bookEdge(character, 2) + "V460H60Z");
+      parts.lines[0].setAttribute("d",
+        textLine(character, 132, 234, 38) + textLine(character, 286, 394, 38) +
+        (character.small ? "" : textLine(character, 160, 234, 66) + textLine(character, 286, 360, 66)));
+      parts.light[0].setAttribute("cx", (260 + 70 * Math.sin(time * 0.5) - pose.tilt * 60).toFixed(1));
+      drawLeaf(character, 0);
+      drawLeaf(character, 1);
+
+      character.bubbles.forEach(function (bubble, index) {
+        const depth = bubble.y - surface(character, bubble.x, 0);
+        const drop = parts.drop[index];
+        drop.setAttribute("cx", (bubble.x + 5 * Math.sin(time * 3 + index * 2)).toFixed(1));
+        drop.setAttribute("cy", bubble.y.toFixed(1));
+        drop.setAttribute("r", String(bubble.r));
+        drop.style.opacity = String(Math.max(0, Math.min(0.75, (depth - 6) / 26, (404 - bubble.y) / 24)) * Math.min(1, pose.rise * 1.6));
+      });
+
+      const size = character.small ? 1.32 : 1;
+      const joy = Math.max(0, Math.min(1, pose.joy));
+      const shut = Math.sin(Math.PI * Math.min(1, character.blink)) * (1 - joy);
+      const mix = function (a, b, share) { return a + (b - a) * share; };
+      parts.eye.forEach(function (eye, index) {
+        const x = (index ? 314 : 206) + 15 * pose.eyeX;
+        const y = 184 + 13 * pose.eyeY + 7 * shut + 5 * joy;
+        const width = mix(17, 21, Math.max(joy, shut * 0.5)) * size;
+        const upper = mix(mix(31 * pose.open, 34, joy), -9, shut) * size;
+        const lower = mix(mix(31 * pose.open, -25, joy), 12, shut) * size;
+        const slant = 13 * pose.sad * (index ? -1 : 1) * size;
+        eye.setAttribute("d", "M" + (x - width).toFixed(1) + " " + y.toFixed(1) +
+          "C" + (x - width).toFixed(1) + " " + (y - upper + slant).toFixed(1) + " " + (x + width).toFixed(1) + " " + (y - upper - slant).toFixed(1) + " " + (x + width).toFixed(1) + " " + y.toFixed(1) +
+          "C" + (x + width).toFixed(1) + " " + (y + lower).toFixed(1) + " " + (x - width).toFixed(1) + " " + (y + lower).toFixed(1) + " " + (x - width).toFixed(1) + " " + y.toFixed(1) + "Z");
+        const glint = parts.glint[index];
+        glint.setAttribute("transform", "translate(" + (x - 3 * pose.eyeX).toFixed(1) + " " + (y - 2 * pose.eyeY).toFixed(1) + ") scale(" + size + ")");
+        glint.style.opacity = String(Math.max(0, 1 - joy * 2.5 - shut * 2.5));
+      });
+      parts.cheeks[0].style.opacity = String(0.42 * joy);
+
+      const mouthX = 260 + 9 * pose.eyeX;
+      const mouthY = 221 + 3 * pose.eyeY;
+      const mouthWidth = 18 + 5 * joy - 3 * Math.max(0, pose.talk);
+      const bow = 24 * pose.smile;
+      const talk = 30 * Math.max(0, pose.talk) + 9 * joy;
+      parts.mouth[0].setAttribute("d",
+        "M" + (mouthX - mouthWidth).toFixed(1) + " " + mouthY.toFixed(1) +
+        "Q" + mouthX.toFixed(1) + " " + (mouthY + bow - talk * 0.2).toFixed(1) + " " + (mouthX + mouthWidth).toFixed(1) + " " + mouthY.toFixed(1) +
+        "Q" + mouthX.toFixed(1) + " " + (mouthY + bow + talk).toFixed(1) + " " + (mouthX - mouthWidth).toFixed(1) + " " + mouthY.toFixed(1) + "Z");
+
+      const float = character.small ? 0 : 5 * calm * Math.sin(time * 1.15);
+      parts.gloss[0].setAttribute("transform", "translate(" + (-pose.tilt * 16).toFixed(1) + " " + (pose.squash * 40).toFixed(1) + ")");
+      parts.body[0].setAttribute("transform",
+        "translate(260 " + (400 - character.hop + float).toFixed(1) + ") rotate(" + (pose.tilt * 9).toFixed(2) + ") scale(" +
+        (1 - pose.squash * 0.75).toFixed(4) + " " + (1 + pose.squash).toFixed(4) + ") translate(-260 -400)");
+      character.spray.forEach(function (drop, index) {
+        const element = parts.spray[0].children[index];
+        element.style.opacity = String(Math.min(1, drop.life * 2.5));
+        if (drop.life <= 0) return;
+        element.setAttribute("cx", drop.x.toFixed(1));
+        element.setAttribute("cy", drop.y.toFixed(1));
+        element.setAttribute("r", (drop.r * Math.min(1, 0.4 + drop.life)).toFixed(1));
+      });
+    }
+
+    function settleCharacter(character) {
+      Object.assign(character.pose, POSES[character.state], { eyeX: 0, eyeY: character.state === "idle" ? 0.1 : 0.5, tilt: 0, squash: 0, wobble: 0, ripple: 0, talk: 0 });
+      character.speed = {};
+      character.hop = character.hopSpeed = 0;
+      character.blink = 1;
+      character.water.fill(0);
+      character.waterSpeed.fill(0);
+      character.leaves.forEach(function (page) { page.progress = 1; page.wait = 0; });
+      character.spray.forEach(function (drop) { drop.life = 0; });
+      if (stillMotion.matches) character.calm = 0;
+      drawCharacter(character);
+    }
+
+    // What the character does: where it looks, when it blinks, turns a page or jumps.
+    function directCharacter(character, dt) {
+      const before = character.since;
+      character.since += dt;
+      const passed = function (moment) { return before < moment && character.since >= moment; };
+
+      if (character.state === "reading") {
+        // Two pages, then one page, with two lines read in between.
+        const round = character.since % 3.3;
+        if (round < dt * 1.01) {
+          character.leaves[0].progress = 0.001;
+          if (character.turns % 2 === 0) character.leaves[1].wait = 0.24;
+          character.turns++;
+          splash(character, 350, -46);
+        }
+        if (round < 1.25) {
+          character.gazeX = round < 0.2 ? 0.8 : Math.cos(Math.PI * Math.min(1, (round - 0.1) / 1.05)) * 0.9;
+          character.gazeY = 0.55;
+        } else {
+          const line = (round - 1.25) / 1.025;
+          character.gazeX = -0.95 + Math.floor(line % 1 * 5) * 0.46;
+          character.gazeY = line < 1 ? 0.75 : 1.1;
+        }
+      } else if (character.state === "answering") {
+        character.gazeX = 0.95;
+        character.gazeY = 0.25;
+      } else if (character.state === "trouble") {
+        character.gazeX = character.since < 1.5 ? 0.8 * Math.sin(character.since * 8.4) : -0.25;
+        character.gazeY = 0.7;
+        if (character.since < 1.3) push(character, "tilt", 14 * Math.cos(character.since * 8.4) * dt);
+      } else if (performance.now() < attention.until) {
+        character.rectAge = (character.rectAge || 0) - dt;
+        if (character.rectAge <= 0) {
+          character.rectAge = 0.1;
+          const box = character.host.getBoundingClientRect();
+          character.gazeX = Math.max(-1, Math.min(1, (attention.x - box.left - box.width / 2) / 190));
+          character.gazeY = Math.max(-0.9, Math.min(1.1, (attention.y - box.top - box.height / 2) / 190));
+        }
+      } else if (character.time > character.nextGaze) {
+        const away = Math.random() < 0.55;
+        character.gazeX = away ? Math.random() * 1.7 - 0.85 : 0;
+        character.gazeY = away ? Math.random() * 1.1 - 0.4 : 0.1;
+        character.nextGaze = character.time + (away ? 0.7 + Math.random() * 1.1 : 1.6 + Math.random() * 2.2);
+        if (away) push(character, "tilt", character.gazeX * 0.35);
+      }
+
+      if (character.state === "done") {
+        if (passed(0.17)) {
+          character.hopSpeed = 390;
+          push(character, "squash", 2.6);
+          splash(character, 260, 120);
+        }
+        if (character.since > 2.1) {
+          character.state = "idle";
+          character.nextGaze = character.time + 0.8;
+        }
+      }
+
+      if (character.time > character.nextBlink) {
+        character.blink = 0;
+        character.nextBlink = character.time + (Math.random() < 0.18 ? 0.3 : 2.4 + Math.random() * 3.6);
+      }
+    }
+
+    function stepCharacter(character, dt) {
+      character.time += dt;
+      character.calm += ((character.live ? 1 : 0) - character.calm) * (1 - Math.exp(-3.2 * dt));
+      if (character.live) directCharacter(character, dt);
+      else character.gazeX = character.gazeY = 0;
+      if (character.blink < 1) character.blink = Math.min(1, character.blink + dt / 0.2);
+
+      const goal = POSES[character.state];
+      const crouch = character.state === "done" && character.since < 0.17;
+      const joy = character.state === "done" && character.since > 0.12 && character.since < 1.75 ? 1 : 0;
+      pull(character, "level", goal.level, 70, 13, dt);
+      pull(character, "book", goal.book, 60, 11, dt);
+      pull(character, "wave", goal.wave, 30, 11, dt);
+      pull(character, "rise", goal.rise, 30, 11, dt);
+      pull(character, "open", goal.open, 160, 19, dt);
+      pull(character, "sad", goal.sad, 90, 17, dt);
+      pull(character, "smile", goal.smile, 130, 17, dt);
+      pull(character, "joy", joy, 260, 32, dt);
+      pull(character, "talk", 0, 330, 21, dt);
+      pull(character, "eyeX", character.gazeX, 460, 38, dt);
+      pull(character, "eyeY", character.gazeY, 460, 38, dt);
+      const sway = character.calm * (0.13 * Math.sin(character.time * 0.83) + 0.07 * Math.sin(character.time * 1.37 + 1));
+      pull(character, "tilt", sway + (character.state === "answering" ? 0.3 : 0), 46, 5.5, dt);
+      pull(character, "squash", crouch ? -0.1 : 0, 320, 17, dt);
+      pull(character, "wobble", 0, 270, 9, dt);
+      pull(character, "ripple", 0, 430, 12, dt);
+
+      if (character.hop > 0 || character.hopSpeed > 0) {
+        character.hop += character.hopSpeed * dt;
+        character.hopSpeed -= 1650 * dt;
+        if (character.hop <= 0) {
+          const force = Math.min(1, -character.hopSpeed / 390);
+          character.hop = 0;
+          character.hopSpeed = force > 0.6 ? 130 : 0;
+          push(character, "squash", -2.7 * force);
+          push(character, "wobble", 0.75 * force);
+          push(character, "ripple", 0.5 * force);
+          splash(character, 130, -260 * force);
+          splash(character, 390, -260 * force);
+          splash(character, 260, 190 * force);
+          if (force > 0.6) sprayDrops(character);
+        }
+      }
+
+      // Water: every column is held by its own spring and pulled by its neighbours.
+      const water = character.water;
+      const speed = character.waterSpeed;
+      const lean = (character.speed.tilt || 0) * 1.5;
+      for (let i = 0; i < COLUMNS; i++) {
+        const left = water[Math.max(0, i - 1)];
+        const right = water[Math.min(COLUMNS - 1, i + 1)];
+        speed[i] += ((left + right - 2 * water[i]) * 520 - water[i] * 34 - speed[i] * 3.4 + lean * (i - 12) * 3) * dt;
+      }
+      for (let i = 0; i < COLUMNS; i++) water[i] = Math.max(-34, Math.min(34, water[i] + speed[i] * dt));
+
+      character.leaves.forEach(function (page) {
+        if (page.wait > 0) {
+          page.wait -= dt;
+          if (page.wait <= 0) page.progress = 0.001;
+        }
+        if (page.progress >= 1) return;
+        page.progress += dt / 1.2;
+        if (page.progress >= 1) {
+          splash(character, 165, 70);
+          push(character, "tilt", -0.22);
+        }
+      });
+      character.bubbles.forEach(function (bubble) {
+        bubble.y -= (34 + 60 * character.pose.rise) * (1.5 - bubble.r / 14) * dt;
+        const top = surface(character, bubble.x, 0);
+        if (bubble.y > top + 6) return;
+        if (character.pose.rise > 0.5) splash(character, bubble.x, -30);
+        bubble.x = 160 + Math.random() * 220;
+        bubble.y = 404 + Math.random() * 90;
+        bubble.r = 4 + Math.random() * 6;
+      });
+      character.spray.forEach(function (drop) {
+        if (drop.life <= 0) return;
+        drop.life -= dt * 1.5;
+        drop.vy += 1000 * dt;
+        drop.x += drop.vx * dt;
+        drop.y += drop.vy * dt;
+      });
+    }
+
+    // One clock for every character that moves and is on screen, at the full speed of the display. The movement is
+    // worked out in equal small steps, so it is the same on a slow and on a fast display.
+    function wakeCharacters() {
+      if (characterFrame || stillMotion.matches || document.hidden) return;
+      characterClock = performance.now();
+      characterFrame = requestAnimationFrame(tickCharacters);
+    }
+
+    function tickCharacters(now) {
+      characterFrame = 0;
+      const moving = Array.from(characters).filter(function (character) {
+        if (!character.host.isConnected) characters.delete(character);
+        return (character.live || character.calm > 0.01) && character.host.offsetParent !== null;
+      });
+      if (!moving.length || stillMotion.matches || document.hidden) return;
+      characterFrame = requestAnimationFrame(tickCharacters);
+      const steps = Math.min(8, Math.round((now - characterClock) * 0.12));
+      if (steps < 1) return;
+      characterClock = steps === 8 ? now : characterClock + steps / 0.12;
+      moving.forEach(function (character) {
+        for (let i = 0; i < steps; i++) stepCharacter(character, 1 / 120);
+        drawCharacter(character);
+      });
+    }
+
+    // An idle character looks at the pointer, or at the text while someone types.
+    function drawAttention(x, y) {
+      attention.x = x;
+      attention.y = y;
+      attention.until = performance.now() + 1500;
+    }
+
+    // Moves an element from where it was to where it is now.
+    function glide(element, from, duration) {
+      const to = element.getBoundingClientRect();
+      if (stillMotion.matches || !element.animate || !from.width || !to.width) return null;
+      return element.animate([
+        { transformOrigin: "0 0", transform: "translate(" + (from.left - to.left) + "px," + (from.top - to.top) + "px) scale(" + from.width / to.width + ")" },
+        { transformOrigin: "0 0", transform: "none" }
+      ], { duration: duration, easing: "cubic-bezier(0.22, 0.9, 0.24, 1)" });
+    }
+
+    document.addEventListener("mousemove", function (e) { drawAttention(e.clientX, e.clientY); }, { passive: true });
+    document.addEventListener("visibilitychange", wakeCharacters);
+    stillMotion.addEventListener("change", function () {
+      characters.forEach(settleCharacter);
+      wakeCharacters();
+    });
+
+    // Icons, 24 by 24, drawn with lines ---------------------------------------------------------------------------
+    const ICONS = {
+      newChat: "M12 5v14M5 12h14",
+      expand: "M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7",
+      shrink: "M20 10h-6V4M14 10l7-7M4 14h6v6M10 14l-7 7",
+      close: "M6 6l12 12M18 6L6 18",
+      send: "M12 19V5M5.500 11.500L12 5l6.500 6.500",
+      page: "M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h4",
+      books: "M12 6.500C10 5 7 4.500 3.500 5v13.500C7 18 10 18.500 12 20c2-1.500 5-2 8.500-1.500V5C17 4.500 14 5 12 6.500zM12 6.500V20",
+      help: "M9 9a3 3 0 1 1 4.300 2.700c-.9.5-1.300 1.100-1.300 2.300M12 17.500v.1M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z",
+      copy: "M9 9h11v11H9zM15 9V4H4v11h5",
+      check: "M5 12.500l4.500 4.500L19 7.500",
+      retry: "M20 11a8 8 0 1 0-2.300 6.300M20 4v7h-7"
+    };
+
+    function icon(name) {
+      return '<svg class="ai-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="' + ICONS[name] + '"></path></svg>';
+    }
+
+    // Kept conversation -------------------------------------------------------------------------------------------
+    // Only in this tab's sessionStorage and only for the signed-in user. New chat, sign-out, another user or
+    // eight quiet hours clear it.
+    const CHAT_KEY = "bookstack-ai-chat";
+    const CHAT_MAX_AGE = 8 * 60 * 60 * 1000;
+    const CHAT_MAX_TURNS = 30;
+
+    function clearChat() {
+      try {
+        sessionStorage.removeItem(CHAT_KEY);
+      } catch (e) { /* storage is blocked: nothing was kept */ }
+    }
+
+    function loadChat() {
+      try {
+        const saved = JSON.parse(sessionStorage.getItem(CHAT_KEY) || "null");
+        if (saved && CHAT_OWNER && saved.owner === CHAT_OWNER && Date.now() - saved.at < CHAT_MAX_AGE && Array.isArray(saved.turns)) {
+          return saved;
+        }
+      } catch (e) { /* unreadable: start empty */ }
+      clearChat();
+      return null;
+    }
+
+    function saveChat(chat) {
+      if (!CHAT_OWNER) return;
+      try {
+        sessionStorage.setItem(CHAT_KEY, JSON.stringify({
+          owner: CHAT_OWNER, at: Date.now(), open: chat.open, wide: chat.wide, count: chat.count, draft: chat.draft,
+          turns: chat.turns.slice(-CHAT_MAX_TURNS)
+        }));
+      } catch (e) { /* storage is full or blocked: the chat still works on this page */ }
+    }
+
+    document.addEventListener("submit", function (e) {
+      if (String(e.target.getAttribute("action") || "").includes("/logout")) clearChat();
+    }, true);
+    document.addEventListener("click", function (e) {
+      if (e.target.closest && e.target.closest('a[href*="/logout"]')) clearChat();
+    }, true);
+
+    // Thinking ----------------------------------------------------------------------------------------------------
+    function startThinking(row) {
+      row.element.classList.add("ai-msg-thinking");
+      row.body.innerHTML = '<div class="ai-thinking" role="status" aria-live="polite"><span class="ai-thinking-status"></span></div>';
+      row.character.set("reading");
+      const status = row.body.querySelector(".ai-thinking-status");
       const steps = t("thinking");
       let index = 0;
+      let ticks = 0;
       status.textContent = steps[0] + "…";
       const timer = setInterval(function () {
-        if (index >= steps.length - 1) return;
+        ticks++;
+        const next = ticks === 9 ? t("thinkingLong") : steps[index + 1];
+        if (ticks > 9 || !next || (index >= steps.length - 1 && ticks !== 9)) return;
         index++;
         status.classList.add("ai-fading");
         setTimeout(function () {
-          status.textContent = steps[index] + "…";
+          status.textContent = next + "…";
           status.classList.remove("ai-fading");
         }, 250);
       }, 2600);
-      return { container: container, timer: timer };
+      return { element: row.element, body: row.body, host: row.character.host, timer: timer };
     }
 
     function stopThinking(handle) {
       if (!handle) return;
       clearInterval(handle.timer);
-      handle.container.classList.remove("ai-msg-thinking");
+      if (!handle.element.classList.contains("ai-msg-thinking")) return;
+      const from = handle.host.getBoundingClientRect();
+      handle.element.classList.remove("ai-msg-thinking");
+      handle.body.replaceChildren();
+      glide(handle.host, from, 620);
+    }
+
+    // The answer is already complete: this only writes it out word by word, in at most about 2.6 seconds.
+    function writeOut(root, control) {
+      const html = root.innerHTML;
+      const nodes = [];
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) nodes.push(walker.currentNode);
+      const words = [];
+      let waiting = [];
+      nodes.forEach(function (node) {
+        if (node.nodeType === 1) {
+          node.classList.add("ai-wait");
+          waiting.push(node);
+          return;
+        }
+        const pieces = node.textContent.match(/\s*\S+\s*/g);
+        if (!pieces) return;
+        const fragment = document.createDocumentFragment();
+        pieces.forEach(function (piece) {
+          const word = document.createElement("span");
+          word.className = "ai-wait";
+          word.textContent = piece;
+          fragment.appendChild(word);
+          words.push({ word: word, first: waiting });
+          waiting = [];
+        });
+        node.replaceWith(fragment);
+      });
+      const total = Math.max(450, Math.min(2600, words.length * 36));
+      return new Promise(function (resolve) {
+        let shown = 0;
+        let started = 0;
+        function finish() {
+          root.innerHTML = html;
+          resolve();
+        }
+        function frame(now) {
+          if (control.stop) return finish();
+          if (!started) started = now;
+          const due = Math.min(words.length, Math.ceil(words.length * (now - started) / total));
+          if (shown < due) control.speak();
+          for (; shown < due; shown++) {
+            words[shown].first.forEach(function (element) { element.classList.remove("ai-wait"); });
+            words[shown].word.className = "ai-word-new";
+          }
+          control.moved();
+          if (shown < words.length) requestAnimationFrame(frame);
+          else setTimeout(finish, 480);
+        }
+        requestAnimationFrame(frame);
+      });
     }
 
     function injectWidgetDOM() {
       if (document.getElementById("ai-search-fab")) return;
 
+      // "Question" in some of the languages people ask in. Decoration only.
+      const words = [
+        ["Question", "7%", "30px", 17, 0.85], ["Frage", "13%", "104px", 14, 0.5], ["質問", "80%", "28px", 19, 0.8],
+        ["Pregunta", "73%", "112px", 15, 0.7], ["Ερώτηση", "4%", "66px", 13, 0.4], ["Vraag", "84%", "72px", 13, 0.45]
+      ].map(function (word) {
+        return '<span class="ai-scene-word" aria-hidden="true" style="left:' + word[1] + ";top:" + word[2] +
+          ";font-size:" + word[3] + "px;opacity:" + word[4] + '">' + word[0] + "</span>";
+      }).join("");
+
       const widgetHTML = `
-        <div id="ai-search-fab" role="button" tabindex="0">
-          ${escapeHtml(t("fab"))}
+        <div id="ai-search-fab" class="ai-on-band" role="button" tabindex="0" aria-haspopup="dialog" title="${escapeHtml(t("fabTitle"))}">
+          <span id="ai-fab-character"></span>
+          <span>${escapeHtml(t("fab"))}</span>
         </div>
-        <div id="ai-chat-panel">
-          <div class="ai-chat-header">
-            <h4 class="ai-chat-header-title">${escapeHtml(t("title"))} <span class="ai-beta-badge">${escapeHtml(t("beta"))}</span></h4>
-            <div class="ai-chat-header-actions">
-              <button class="ai-chat-btn-action ai-chat-btn-reset" id="ai-chat-reset-btn" type="button" title="${escapeHtml(t("newChatTitle"))}">${escapeHtml(t("newChat"))}</button>
-              <button class="ai-chat-btn-action" id="ai-chat-close-btn" type="button" title="${escapeHtml(t("close"))}">&times;</button>
+        <div id="ai-chat-panel" role="dialog" aria-labelledby="ai-chat-title">
+          <div class="ai-chat-header ai-on-band">
+            <div id="ai-header-character"></div>
+            <h4 class="ai-chat-header-title"><span id="ai-chat-title">${escapeHtml(t("title"))}</span> <span class="ai-beta-badge">${escapeHtml(t("beta"))}</span></h4>
+            <button class="ai-chat-btn-action" id="ai-chat-reset-btn" type="button" title="${escapeHtml(t("newChatTitle"))}">${icon("newChat")}${escapeHtml(t("newChat"))}</button>
+            <button class="ai-chat-btn-action" id="ai-chat-size-btn" type="button"></button>
+            <button class="ai-chat-btn-action" id="ai-chat-close-btn" type="button" title="${escapeHtml(t("close"))}" aria-label="${escapeHtml(t("close"))}">${icon("close")}</button>
+          </div>
+          <div class="ai-scene ai-on-band">
+            ${words}
+            <div id="ai-scene-character"></div>
+            <h2>${escapeHtml(t("sceneTitle"))}</h2>
+            <p>${escapeHtml(t("greeting"))}</p>
+          </div>
+          <div class="ai-chat-messages" id="ai-chat-messages" tabindex="-1"></div>
+          <div class="ai-sr" id="ai-chat-announce" aria-live="polite"></div>
+          <div class="ai-composer">
+            <div id="ai-page-context-container" style="display: none;" class="ai-page-context-bar">
+              <span class="ai-page-name" id="ai-page-context-text"></span>
+              <button id="ai-page-summarize-btn" class="ai-page-context-btn" type="button">${escapeHtml(t("summarize"))}</button>
             </div>
-          </div>
-          <div id="ai-page-context-container" style="display: none;" class="ai-page-context-bar">
-            <span id="ai-page-context-text">${escapeHtml(t("activePage"))}</span>
-            <button id="ai-page-summarize-btn" class="ai-page-context-btn" type="button">${escapeHtml(t("summarize"))}</button>
-          </div>
-          <div class="ai-chat-messages" id="ai-chat-messages">
-            <div class="ai-msg ai-msg-assistant">
-              ${escapeHtml(t("greeting"))}
+            <div class="ai-chat-input-bar">
+              <textarea id="ai-chat-input" rows="1" placeholder="${escapeHtml(t("placeholder"))}" aria-label="${escapeHtml(t("inputLabel"))}"></textarea>
+              <button id="ai-chat-send-btn" type="button" title="${escapeHtml(t("send"))}" aria-label="${escapeHtml(t("send"))}">${icon("send")}</button>
             </div>
-          </div>
-          <div class="ai-chat-input-bar">
-            <input type="text" id="ai-chat-input" placeholder="${escapeHtml(t("placeholder"))}" />
-            <button id="ai-chat-send-btn" type="button">${escapeHtml(t("send"))}</button>
           </div>
           <div class="ai-chat-disclaimer">${escapeHtml(t("disclaimer"))}</div>
         </div>
@@ -889,6 +1983,22 @@
           blocks.push("<ul>" + items.join("") + "</ul>");
           continue;
         }
+        const numbered = /^\s*(\d{1,4})[.)]\s+/.exec(line);
+        if (numbered) {
+          const items = [];
+          while (index < lines.length) {
+            if (/^\s*\d{1,4}[.)]\s+/.test(lines[index])) {
+              items.push(renderInline(lines[index].replace(/^\s*\d{1,4}[.)]\s+/, "")));
+            } else if (items.length && /^\s+[-*]\s+/.test(lines[index])) {
+              items[items.length - 1] += "<br>" + renderInline(lines[index].replace(/^\s+[-*]\s+/, "• "));
+            } else {
+              break;
+            }
+            index += 1;
+          }
+          blocks.push('<ol start="' + Number(numbered[1]) + '"><li>' + items.join("</li><li>") + "</li></ol>");
+          continue;
+        }
         const paragraph = [];
         while (
           index < lines.length &&
@@ -897,6 +2007,7 @@
           !/^(#{1,4})\s+/.test(lines[index]) &&
           !/^>\s?/.test(lines[index]) &&
           !/^\s*[-*]\s+/.test(lines[index]) &&
+          !/^\s*\d{1,4}[.)]\s+/.test(lines[index]) &&
           !/^(-{3,}|\*{3,})$/.test(lines[index].trim())
         ) {
           paragraph.push(lines[index]);
@@ -930,9 +2041,11 @@
       const panel = document.getElementById("ai-chat-panel");
       const closeBtn = document.getElementById("ai-chat-close-btn");
       const resetBtn = document.getElementById("ai-chat-reset-btn");
+      const sizeBtn = document.getElementById("ai-chat-size-btn");
       const sendBtn = document.getElementById("ai-chat-send-btn");
       const input = document.getElementById("ai-chat-input");
       const msgArea = document.getElementById("ai-chat-messages");
+      const announcer = document.getElementById("ai-chat-announce");
 
       const contextContainer = document.getElementById("ai-page-context-container");
       const contextText = document.getElementById("ai-page-context-text");
@@ -940,19 +2053,71 @@
 
       if (!fab || !panel) return;
 
-      let isOpen = false;
-      let chatHistory = [];
-      let sessionTurnCount = 0;
+      const chat = { open: false, wide: false, count: 0, draft: "", turns: [] };
+      let running = null;
+      let liveCharacter = null;
+      let leaving = false;
+      const questionElements = new Map();
+
+      const fabCharacter = createCharacter(document.getElementById("ai-fab-character"), {});
+      const sceneCharacter = createCharacter(document.getElementById("ai-scene-character"), { live: false });
+      createCharacter(document.getElementById("ai-header-character"), { live: false, small: true });
+      let fabRest = setTimeout(function () { fabCharacter.setLive(false); }, 5000);
+
+      function wakeFab() {
+        if (chat.open) return;
+        clearTimeout(fabRest);
+        fabCharacter.setLive(true);
+        fabCharacter.set("done");
+        fabRest = setTimeout(function () { fabCharacter.setLive(false); }, 4000);
+      }
+      fab.addEventListener("mouseenter", wakeFab);
+      fab.addEventListener("focus", wakeFab);
+
+      function onPhone() {
+        return window.matchMedia("(max-width: 600px)").matches;
+      }
+
+      // Opening view ------------------------------------------------------------------------------------------------
+      function showOpening() {
+        panel.classList.remove("ai-talking");
+        msgArea.replaceChildren();
+        const list = document.createElement("div");
+        list.className = "ai-starters";
+        const starters = [["books", t("startBooks"), t("startBooks")], ["help", t("startHelp"), t("startHelp")]];
+        if (getCurrentPageContext().is_page) starters.unshift(["page", t("startSummary"), t("summarizePrompt")]);
+        starters.forEach(function (starter) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "ai-starter";
+          button.innerHTML = icon(starter[0]) + "<span>" + escapeHtml(starter[1]) + "</span>";
+          button.addEventListener("click", function () { sendQuestion(starter[2]); });
+          list.appendChild(button);
+        });
+        msgArea.appendChild(list);
+        sceneCharacter.setLive(chat.open);
+      }
+
+      function startTalking() {
+        if (panel.classList.contains("ai-talking")) return;
+        panel.classList.add("ai-talking");
+        msgArea.replaceChildren();
+        sceneCharacter.setLive(false);
+      }
 
       function resetChatSession() {
-        chatHistory = [];
-        sessionTurnCount = 0;
-        msgArea.innerHTML = `
-          <div class="ai-msg ai-msg-assistant">
-            ${escapeHtml(t("reset"))}
-          </div>
-        `;
-        document.querySelectorAll(".ai-context-warning-card").forEach(el => el.remove());
+        if (running) {
+          running.stop = true;
+          running.request.abort();
+          running = null;
+        }
+        chat.turns = [];
+        chat.count = 0;
+        clearChat();
+        sendBtn.disabled = false;
+        liveCharacter = null;
+        showOpening();
+        saveChat(chat);
         updatePageContextUI();
         if (input) input.focus();
       }
@@ -960,48 +2125,69 @@
       function updatePageContextUI() {
         const pageCtx = getCurrentPageContext();
         if (pageCtx.is_page && contextContainer && contextText) {
-          const shortTitle = pageCtx.title.length > 28 ? pageCtx.title.substring(0, 25) + '...' : pageCtx.title;
-          contextText.innerText = "📄 " + shortTitle;
+          contextText.textContent = t("activePage", { title: pageCtx.title });
+          contextText.title = pageCtx.title;
           contextContainer.style.display = "flex";
         } else if (contextContainer) {
           contextContainer.style.display = "none";
         }
       }
 
+      // Window ------------------------------------------------------------------------------------------------------
+      // The panel grows out of the launcher: same bottom right corner, kept inside the screen.
       function updatePanelPosition() {
         const fabRect = fab.getBoundingClientRect();
-        const panelWidth = 410;
-        const panelHeight = 570;
+        const screenWidth = document.documentElement.clientWidth;
+        const screenHeight = window.innerHeight;
+        const width = Math.min(chat.wide ? 780 : 420, screenWidth - 20);
+        const height = Math.min(chat.wide ? 860 : 640, screenHeight - 20);
+        const left = Math.max(10, Math.min(fabRect.right - width, screenWidth - width - 10));
+        const top = Math.max(10, Math.min(fabRect.bottom - height, screenHeight - height - 10));
 
-        let panelLeft = fabRect.right - panelWidth;
-        let panelTop = fabRect.top - panelHeight - 12;
-
-        if (panelLeft < 10) panelLeft = 10;
-        if (panelLeft + panelWidth > window.innerWidth - 10) panelLeft = window.innerWidth - panelWidth - 10;
-
-        if (panelTop < 10) {
-          panelTop = fabRect.bottom + 12;
-        }
-
-        panel.style.setProperty("left", panelLeft + "px", "important");
-        panel.style.setProperty("top", panelTop + "px", "important");
-        panel.style.setProperty("right", "auto", "important");
-        panel.style.setProperty("bottom", "auto", "important");
+        panel.style.left = left + "px";
+        panel.style.top = top + "px";
+        panel.style.right = "auto";
+        panel.style.bottom = "auto";
       }
 
-      function togglePanel() {
-        isOpen = !isOpen;
-        if (isOpen) {
+      function updateSizeButton() {
+        const label = t(chat.wide ? "shrink" : "expand");
+        panel.classList.toggle("ai-wide", chat.wide);
+        sizeBtn.innerHTML = icon(chat.wide ? "shrink" : "expand");
+        sizeBtn.title = label;
+        sizeBtn.setAttribute("aria-label", label);
+      }
+
+      function setOpen(open, quiet) {
+        chat.open = open;
+        fab.classList.toggle("ai-open", open);
+        if (open) {
+          clearTimeout(fabRest);
+          fabCharacter.setLive(false);
           updatePageContextUI();
           updatePanelPosition();
           panel.style.display = "flex";
-          if (input) input.focus();
+          panel.classList.toggle("ai-entering", !quiet);
+          if (!panel.classList.contains("ai-talking")) {
+            sceneCharacter.setLive(true);
+            if (!quiet) sceneCharacter.set("done");
+          }
+          growInput();
+          if (input && !quiet) input.focus();
         } else {
           panel.style.display = "none";
+          sceneCharacter.setLive(false);
+          if (!quiet) fab.focus();
         }
+        saveChat(chat);
+        wakeCharacters();
       }
 
-      // --- FOOLPROOF DRAGGABLE FAB IMPLEMENTATION ---
+      window.addEventListener("resize", function () {
+        if (chat.open) updatePanelPosition();
+      });
+
+      // Draggable launcher ------------------------------------------------------------------------------------------
       let isDragging = false;
       let startMouseX = 0, startMouseY = 0;
       let startFabLeft = 0, startFabTop = 0;
@@ -1022,7 +2208,7 @@
         startFabLeft = rect.left;
         startFabTop = rect.top;
 
-        if (e.cancelable) e.preventDefault();
+        if (e.type === "mousedown" && e.cancelable) e.preventDefault();
       }
 
       function onDragMove(e) {
@@ -1041,29 +2227,17 @@
         if (hasMoved) {
           if (e.cancelable) e.preventDefault();
 
-          let newLeft = startFabLeft + dx;
-          let newTop = startFabTop + dy;
-
-          const maxLeft = window.innerWidth - fab.offsetWidth - 10;
+          const maxLeft = document.documentElement.clientWidth - fab.offsetWidth - 10;
           const maxTop = window.innerHeight - fab.offsetHeight - 10;
 
-          newLeft = Math.max(10, Math.min(newLeft, maxLeft));
-          newTop = Math.max(10, Math.min(newTop, maxTop));
-
-          fab.style.setProperty("left", newLeft + "px", "important");
-          fab.style.setProperty("top", newTop + "px", "important");
-          fab.style.setProperty("right", "auto", "important");
-          fab.style.setProperty("bottom", "auto", "important");
-          fab.style.setProperty("transform", "none", "important");
-
-          if (isOpen) {
-            updatePanelPosition();
-          }
+          fab.style.left = Math.max(10, Math.min(startFabLeft + dx, maxLeft)) + "px";
+          fab.style.top = Math.max(16, Math.min(startFabTop + dy, maxTop)) + "px";
+          fab.style.right = "auto";
+          fab.style.bottom = "auto";
         }
       }
 
       function onDragEnd() {
-        if (!isDragging) return;
         isDragging = false;
       }
 
@@ -1071,7 +2245,7 @@
       document.addEventListener("mousemove", onDragMove);
       document.addEventListener("mouseup", onDragEnd);
 
-      fab.addEventListener("touchstart", onDragStart, { passive: false });
+      fab.addEventListener("touchstart", onDragStart, { passive: true });
       document.addEventListener("touchmove", onDragMove, { passive: false });
       document.addEventListener("touchend", onDragEnd);
 
@@ -1082,67 +2256,249 @@
           hasMoved = false;
           return;
         }
-        togglePanel();
+        setOpen(true);
       });
 
       fab.addEventListener("keydown", function (e) {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
-          togglePanel();
+          setOpen(true);
         }
       });
 
-      if (closeBtn) {
-        closeBtn.addEventListener("click", function (e) {
-          e.preventDefault();
-          isOpen = false;
-          panel.style.display = "none";
-        });
+      closeBtn.addEventListener("click", function () { setOpen(false); });
+      resetBtn.addEventListener("click", resetChatSession);
+      sizeBtn.addEventListener("click", function () {
+        chat.wide = !chat.wide;
+        updateSizeButton();
+        updatePanelPosition();
+        saveChat(chat);
+      });
+
+      panel.addEventListener("keydown", function (e) {
+        if (e.key === "Escape" && !e.isComposing) {
+          e.stopPropagation();
+          setOpen(false);
+        }
+      });
+
+      // Messages ----------------------------------------------------------------------------------------------------
+      let followAnswer = true;
+      ["wheel", "touchmove"].forEach(function (name) {
+        msgArea.addEventListener(name, function () { followAnswer = false; }, { passive: true });
+      });
+
+      // Follows a growing answer, but never scrolls its question out of view.
+      function follow() {
+        if (!followAnswer) return;
+        const questions = msgArea.querySelectorAll(".ai-msg-user");
+        const last = questions[questions.length - 1];
+        const end = msgArea.scrollHeight - msgArea.clientHeight;
+        msgArea.scrollTop = Math.max(msgArea.scrollTop, last ? Math.min(end, last.offsetTop - 14) : end);
       }
 
-      if (resetBtn) {
-        resetBtn.addEventListener("click", function (e) {
-          e.preventDefault();
-          resetChatSession();
-        });
+      function addQuestion(turn, isNew) {
+        const element = document.createElement("div");
+        element.className = "ai-msg ai-msg-user" + (isNew ? " ai-new" : "");
+        element.textContent = turn.q;
+        msgArea.appendChild(element);
+        questionElements.set(turn, element);
       }
 
-      async function sendQuestion(customQuery) {
-        const query = customQuery || input.value.trim();
-        if (!query) return;
+      // Only the newest answer keeps a moving character.
+      function addAnswerRow() {
+        const element = document.createElement("div");
+        element.className = "ai-msg ai-msg-assistant";
+        const host = document.createElement("div");
+        const body = document.createElement("div");
+        body.className = "ai-msg-body";
+        element.append(host, body);
+        msgArea.appendChild(element);
+        if (liveCharacter) liveCharacter.setLive(false);
+        liveCharacter = createCharacter(host, { small: true });
+        return { element: element, body: body, character: liveCharacter };
+      }
 
-        const pageCtx = getCurrentPageContext();
+      // BookStack pages open in this tab, where the conversation goes on. Other sites open in a new one.
+      function openHere(link) {
+        try {
+          if (new URL(link.href, window.location.href).origin === window.location.origin) link.removeAttribute("target");
+        } catch (e) { /* keep the new tab */ }
+      }
 
-        const userMsg = document.createElement("div");
-        userMsg.className = "ai-msg ai-msg-user";
-        userMsg.innerText = query;
-        msgArea.appendChild(userMsg);
+      function quietButton(iconName, label, action) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "ai-quiet-btn";
+        button.innerHTML = icon(iconName) + "<span>" + escapeHtml(label) + "</span>";
+        button.addEventListener("click", function () { action(button); });
+        return button;
+      }
 
-        // Keep multi-turn history
-        sessionTurnCount++;
-        chatHistory.push({ role: "user", content: query });
+      async function copyText(text) {
+        if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+        const area = document.createElement("textarea");
+        area.value = text;
+        area.style.position = "fixed";
+        area.style.opacity = "0";
+        document.body.appendChild(area);
+        area.select();
+        const copied = document.execCommand("copy");
+        area.remove();
+        if (!copied) throw new Error(t("copyFailed"));
+      }
 
-        if (!customQuery) input.value = "";
-        sendBtn.disabled = true;
+      function addSources(body, sources, arrive) {
+        const list = document.createElement("div");
+        list.className = "ai-msg-sources";
+        const title = document.createElement("div");
+        title.className = "ai-msg-sources-title";
+        title.textContent = t("sources");
+        list.appendChild(title);
+        sources.forEach(function (src, index) {
+          const href = safeHref(src.url);
+          const item = document.createElement(href ? "a" : "div");
+          item.className = "ai-source" + (arrive ? " ai-arrive" : "");
+          item.style.animationDelay = (index * 70) + "ms";
+          if (href) {
+            item.href = href;
+            item.target = "_blank";
+            item.rel = "noopener noreferrer";
+            openHere(item);
+          }
+          item.innerHTML = icon("page") + "<span>" + escapeHtml(src.title || t("article")) + "</span>";
+          list.appendChild(item);
+        });
+        body.appendChild(list);
+      }
 
-        const loadingMsg = document.createElement("div");
-        loadingMsg.className = "ai-msg ai-msg-assistant";
+      function addActions(body, buttons) {
+        const actions = document.createElement("div");
+        actions.className = "ai-msg-actions";
+        buttons.forEach(function (button) { actions.appendChild(button); });
+        body.appendChild(actions);
+      }
 
+      function finishAnswer(row, turn, arrive) {
+        row.body.querySelectorAll(".ai-answer a[target]").forEach(openHere);
+        if (turn.sources.length) addSources(row.body, turn.sources, arrive);
+        addActions(row.body, [quietButton("copy", t("copy"), async function (button) {
+          const label = button.querySelector("span");
+          const lines = turn.sources.map(function (src) { return "- " + (src.title || t("article")) + (safeHref(src.url) ? ": " + safeHref(src.url) : ""); });
+          try {
+            await copyText(turn.a + (lines.length ? "\n\n" + t("sources") + "\n" + lines.join("\n") : ""));
+            label.textContent = t("copied");
+          } catch (e) {
+            label.textContent = t("copyFailed");
+          }
+          setTimeout(function () { label.textContent = t("copy"); }, 1800);
+        })]);
+      }
+
+      async function showAnswer(row, turn, control) {
+        const answer = document.createElement("div");
+        answer.className = "ai-answer";
+        answer.innerHTML = parseMarkdownToHTML(turn.a);
+        row.body.replaceChildren(answer);
+        const animate = control && !stillMotion.matches && !document.hidden;
+        if (animate) {
+          row.character.set("answering");
+          answer.addEventListener("click", function () { control.stop = true; }, { once: true });
+          await writeOut(answer, control);
+          row.character.set("done");
+        }
+        finishAnswer(row, turn, animate);
+      }
+
+      function showProblem(row, turn) {
+        const text = document.createElement("p");
+        text.className = "ai-problem";
+        text.textContent = turn.error;
+        row.body.replaceChildren(text);
+        row.character.set("trouble");
+        const buttons = [quietButton("retry", t("retry"), function () {
+          if (running) return;
+          row.element.remove();
+          askAgain(turn);
+        })];
+        if (turn.refresh) buttons.unshift(quietButton("retry", t("refresh"), function () { window.location.reload(); }));
+        addActions(row.body, turn.refresh ? buttons.slice(0, 1) : buttons);
+      }
+
+      function addLengthNotice(count) {
+        msgArea.querySelectorAll(".ai-context-warning-card").forEach(function (card) { card.remove(); });
+        const card = document.createElement("div");
+        card.className = "ai-context-warning-card";
+        card.innerHTML = `
+          <div>${escapeHtml(t("lengthBody", { count: Number(count) || 0 }))}</div>
+          <button type="button" class="ai-warning-reset-btn">${escapeHtml(t("startNewChat"))}</button>
+        `;
+        card.querySelector(".ai-warning-reset-btn").addEventListener("click", resetChatSession);
+        msgArea.appendChild(card);
+      }
+
+      // Asking ------------------------------------------------------------------------------------------------------
+      function sendQuestion(customQuery) {
+        const query = (customQuery || input.value).trim();
+        if (!query || running) return;
+        const opening = panel.classList.contains("ai-talking") ? null : sceneCharacter.host.getBoundingClientRect();
+        startTalking();
+        if (!customQuery) {
+          input.value = "";
+          chat.draft = "";
+          growInput();
+        }
+        const turn = { q: query };
+        chat.turns.push(turn);
+        addQuestion(turn, true);
+        ask(turn);
+        if (opening) moveIn(opening);
+      }
+
+      // The character of the opening view moves down into the conversation.
+      function moveIn(from) {
+        const flight = glide(liveCharacter.host, from, 720);
+        if (!flight) return;
+        msgArea.classList.add("ai-moving-in");
+        flight.onfinish = flight.oncancel = function () { msgArea.classList.remove("ai-moving-in"); };
+      }
+
+      function askAgain(turn) {
+        // The question moves to the end of the conversation if others were asked after it.
+        if (chat.turns[chat.turns.length - 1] !== turn) {
+          chat.turns = chat.turns.filter(function (other) { return other !== turn; }).concat(turn);
+          questionElements.get(turn).remove();
+          addQuestion(turn, true);
+        }
+        delete turn.error;
+        delete turn.refresh;
+        ask(turn);
+      }
+
+      async function ask(turn) {
+        const row = addAnswerRow();
+        followAnswer = true;
         if (!isUserLoggedIn()) {
-          chatHistory.pop();
-          sessionTurnCount = Math.max(0, sessionTurnCount - 1);
-          loadingMsg.innerHTML = "🔒 <strong>" + escapeHtml(t("loginTitle")) + "</strong> " + escapeHtml(t("loginBody"));
-          msgArea.appendChild(loadingMsg);
-          sendBtn.disabled = false;
-          msgArea.scrollTop = msgArea.scrollHeight;
+          turn.error = t("login");
+          turn.refresh = true;
+          showProblem(row, turn);
+          follow();
           return;
         }
 
-        const thinking = startThinking(loadingMsg);
-        msgArea.appendChild(loadingMsg);
-        msgArea.scrollTop = msgArea.scrollHeight;
-
-        await new Promise(r => setTimeout(r, 60));
+        const control = { stop: false, moved: follow, speak: row.character.speak, request: new AbortController() };
+        running = control;
+        sendBtn.disabled = true;
+        chat.count++;
+        saveChat(chat);
+        const pageCtx = getCurrentPageContext();
+        const history = [];
+        chat.turns.forEach(function (other) {
+          if (other === turn || other.a) history.push({ role: "user", content: other.q });
+          if (other !== turn && other.a) history.push({ role: "assistant", content: other.a });
+        });
+        const thinking = startThinking(row);
+        follow();
 
         try {
           const response = await fetch(RAG_SERVICE_URL, {
@@ -1150,17 +2506,19 @@
             headers: {
               "Content-Type": "application/json"
             },
+            signal: control.request.signal,
             body: JSON.stringify({
-              query: query,
+              query: turn.q,
               top_k: 6,
               current_page: pageCtx.is_page ? pageCtx : null,
               user_token: USER_SECURITY_TOKEN,
-              history: chatHistory.slice(-8),
-              total_session_turns: sessionTurnCount
+              history: history.slice(-8),
+              total_session_turns: chat.count
             })
           });
 
           if (response.status === 401 || response.status === 403) {
+            turn.refresh = true;
             throw new Error(withCode(response, t("auth")));
           }
           if (response.status === 503) {
@@ -1174,78 +2532,33 @@
           }
 
           const data = await response.json();
-          const answerText = typeof data.answer === "string" ? data.answer.trim() : "";
+          if (control.stop) return;
+          turn.a = (typeof data.answer === "string" ? data.answer.trim() : "") || t("noAnswer");
+          turn.sources = (Array.isArray(data.sources) ? data.sources : []).map(function (src) {
+            return { title: String(src.title || ""), url: String(src.url || "") };
+          });
+          saveChat(chat);
           stopThinking(thinking);
-          loadingMsg.innerHTML = parseMarkdownToHTML(answerText || t("noAnswer"));
-
-          if (answerText) {
-            chatHistory.push({ role: "assistant", content: answerText });
-          }
-
-          if (data.sources && data.sources.length > 0) {
-            const sourcesDiv = document.createElement("div");
-            sourcesDiv.className = "ai-msg-sources";
-
-            const titleDiv = document.createElement("div");
-            titleDiv.className = "ai-msg-sources-title";
-            titleDiv.innerText = t("sources");
-            sourcesDiv.appendChild(titleDiv);
-
-            data.sources.forEach(src => {
-              const href = safeHref(src.url);
-              const chip = document.createElement(href ? "a" : "span");
-              chip.className = "ai-chip";
-              if (href) {
-                chip.href = href;
-                chip.target = "_blank";
-                chip.rel = "noopener noreferrer";
-              }
-              chip.innerText = "📄 " + (src.title || t("article"));
-              sourcesDiv.appendChild(chip);
-            });
-
-            loadingMsg.appendChild(sourcesDiv);
-          }
-
-          // Check if context window limit warning is suggested
-          if (data.context_usage && data.context_usage.suggest_new_chat) {
-            const oldCard = msgArea.querySelector(".ai-context-warning-card");
-            if (oldCard) oldCard.remove();
-
-            const warnCard = document.createElement("div");
-            warnCard.className = "ai-context-warning-card";
-            warnCard.innerHTML = `
-              <div class="ai-warning-header">
-                <span>⚠️</span>
-                <span>${escapeHtml(t("lengthTitle"))}</span>
-              </div>
-              <div>
-                ${escapeHtml(t("lengthBody", { count: Number(data.context_usage.turn_count) || 0 }))}
-              </div>
-              <div class="ai-warning-btn-row">
-                <button type="button" class="ai-warning-reset-btn">${escapeHtml(t("startNewChat"))}</button>
-              </div>
-            `;
-            warnCard.querySelector(".ai-warning-reset-btn").addEventListener("click", function (e) {
-              e.preventDefault();
-              resetChatSession();
-            });
-            msgArea.appendChild(warnCard);
-          }
+          await showAnswer(row, turn, control);
+          if (running !== control) return;
+          announcer.textContent = row.body.querySelector(".ai-answer").textContent;
+          if (data.context_usage && data.context_usage.suggest_new_chat) addLengthNotice(data.context_usage.turn_count);
         } catch (err) {
-          chatHistory.pop(); // Remove pending user message on error
-          sessionTurnCount = Math.max(0, sessionTurnCount - 1);
+          // Leaving the page ends the request: the next page shows the question as interrupted.
+          if (running !== control || leaving) return;
+          chat.count = Math.max(0, chat.count - 1);
+          turn.error = err instanceof TypeError ? t("network") : ((err && err.message) || t("unavailable"));
+          saveChat(chat);
           stopThinking(thinking);
-          const warning = document.createElement("span");
-          const message = err instanceof TypeError ? t("network") : ((err && err.message) || t("unavailable"));
-          const busy = message === t("busy");
-          if (!busy) warning.style.color = "#ef4444";
-          warning.textContent = `${busy ? "⏳" : "⚠️"} ${message}`;
-          loadingMsg.replaceChildren(warning);
+          showProblem(row, turn);
+          announcer.textContent = turn.error;
         } finally {
           stopThinking(thinking);
-          sendBtn.disabled = false;
-          msgArea.scrollTop = msgArea.scrollHeight;
+          if (running === control) {
+            running = null;
+            sendBtn.disabled = false;
+            follow();
+          }
         }
       }
 
@@ -1257,20 +2570,62 @@
         });
       }
 
-      if (sendBtn) {
-        sendBtn.addEventListener("click", function (e) {
-          e.preventDefault();
-          sendQuestion();
-        });
+      function growInput() {
+        input.style.height = "38px";
+        input.style.height = Math.min(150, input.scrollHeight) + "px";
       }
 
-      if (input) {
-        input.addEventListener("keyup", function (e) {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            sendQuestion();
+      sendBtn.addEventListener("click", function () { sendQuestion(); });
+      input.addEventListener("input", function () {
+        chat.draft = input.value;
+        growInput();
+        const box = input.getBoundingClientRect();
+        drawAttention(box.left + Math.min(box.width, 20 + input.value.length * 7), box.top);
+      });
+      input.addEventListener("keydown", function (e) {
+        if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+          e.preventDefault();
+          sendQuestion();
+        }
+      });
+      window.addEventListener("pageshow", function () { leaving = false; });
+      window.addEventListener("pagehide", function () {
+        leaving = true;
+        // After sign-out the kept chat is gone and stays gone.
+        if (loadChat()) saveChat(chat);
+      });
+
+      // Going on after a page change ----------------------------------------------------------------------------------
+      const saved = loadChat();
+      if (saved) {
+        chat.wide = saved.wide === true;
+        chat.count = Number(saved.count) || 0;
+        chat.draft = typeof saved.draft === "string" ? saved.draft : "";
+        chat.turns = saved.turns.filter(function (turn) { return turn && typeof turn.q === "string"; });
+        input.value = chat.draft;
+      }
+      updateSizeButton();
+      showOpening();
+      if (chat.turns.length) {
+        startTalking();
+        chat.turns.forEach(function (turn) {
+          addQuestion(turn, false);
+          const row = addAnswerRow();
+          if (typeof turn.a === "string") {
+            turn.sources = Array.isArray(turn.sources) ? turn.sources : [];
+            showAnswer(row, turn, null);
+          } else {
+            if (!turn.error) turn.error = t("interrupted");
+            delete turn.refresh;
+            showProblem(row, turn);
           }
         });
+      }
+      // On a phone the panel covers the page the person just opened, so it stays closed there.
+      if (saved && saved.open && !onPhone()) {
+        setOpen(true, true);
+        msgArea.scrollTop = msgArea.scrollHeight;
+        follow();
       }
     }
 
