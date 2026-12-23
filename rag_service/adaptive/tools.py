@@ -1248,7 +1248,10 @@ def _eval_node(node: ast.AST, depth: int) -> float:
             raise ValueError("division_by_zero")
         if isinstance(node.op, ast.Pow) and (abs(left) > 1000 or abs(right) > 8):
             raise ValueError("overflow")
-        return float(ALLOWED_OPERATORS[type(node.op)](left, right))
+        try:
+            return float(ALLOWED_OPERATORS[type(node.op)](left, right))
+        except (ArithmeticError, TypeError) as exc:  # 0**-1, or a root of a negative number (complex)
+            raise ValueError("invalid_expression") from exc
     if isinstance(node, ast.Expression):
         return _eval_node(node.body, depth + 1)
     raise ValueError("invalid_expression")

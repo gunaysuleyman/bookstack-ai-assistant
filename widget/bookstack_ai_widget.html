@@ -602,6 +602,7 @@
         unavailable: "The assistant cannot answer right now. Please try again in a few seconds.",
         busy: "The assistant is experiencing high traffic right now. Please try again in a minute.",
         timeout: "The response took too long. Please try again.",
+        errorCode: "(Error code: {code})",
         serviceError: "Service error ({status}). Please try again.",
         network: "Could not reach the assistant. Please check your connection and try again.",
         noAnswer: "No answer was returned. Please try rephrasing your question.",
@@ -621,6 +622,12 @@
         text = text.split("{" + name + "}").join(String(vars[name]));
       });
       return text;
+    }
+
+    // The code finds this failure in the service's records. High traffic is not a fault and shows none.
+    function withCode(response, text) {
+      const code = response.headers.get("X-Error-Code");
+      return code && text !== t("busy") ? text + " " + t("errorCode", { code: code }) : text;
     }
 
     // An error body may say that the only reason is traffic, or carry the server's own message.
@@ -1154,16 +1161,16 @@
           });
 
           if (response.status === 401 || response.status === 403) {
-            throw new Error(t("auth"));
+            throw new Error(withCode(response, t("auth")));
           }
           if (response.status === 503) {
-            throw new Error(await serverMessage(response, t("unavailable")));
+            throw new Error(withCode(response, await serverMessage(response, t("unavailable"))));
           }
           if (response.status === 504) {
-            throw new Error(await serverMessage(response, t("timeout")));
+            throw new Error(withCode(response, await serverMessage(response, t("timeout"))));
           }
           if (!response.ok) {
-            throw new Error(t("serviceError", { status: response.status }));
+            throw new Error(withCode(response, t("serviceError", { status: response.status })));
           }
 
           const data = await response.json();

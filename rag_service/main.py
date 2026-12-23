@@ -6,10 +6,12 @@ import os
 import re
 import threading
 import time
+import uuid
 from typing import Annotated, Any, Dict, List, Optional
 from urllib.parse import urlparse
 
 import httpx
+from anyio import to_thread
 from fastapi import FastAPI, Header, HTTPException, Path, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -21,6 +23,7 @@ from adaptive.contracts import AuthorizationScope
 from adaptive.egress_policy import LLM_PURPOSES, active_guard, configure_egress, external_provider_configured
 from adaptive.embeddings import build_embedding
 from adaptive.engine import AdaptiveEngine, ApprovedAnswerUnavailable
+from adaptive.failure_log import add_log_file, note_warnings, question_warnings
 from adaptive.hybrid import VectorSearchUnavailable
 from adaptive.language import fixed_text
 from adaptive.indexer import Indexer
@@ -56,6 +59,9 @@ class _MaskUrlToken(logging.Filter):
 
 
 logging.getLogger("uvicorn.access").addFilter(_MaskUrlToken())
+note_warnings()
+if os.getenv("RAG_LOG_DIR", "").strip():
+    add_log_file(os.environ["RAG_LOG_DIR"].strip())
 
 # Exactly one protection mode: the egress policy, the legacy revision manifest, or no external provider at all.
 egress_setup = configure_egress(load_settings())
@@ -648,6 +654,7 @@ async def limit_adaptive_search(request: Request, call_next):
                 response = await call_next(request)
                 remaining_request_seconds()
         except SearchQueueFull:
+            request.state.search_busy = True
             return JSONResponse(
                 # ``busy``: the only reason is traffic, so the widget may say so.
                 {"detail": "Search is busy. Please retry shortly.", "busy": True},
@@ -658,9 +665,57 @@ async def limit_adaptive_search(request: Request, call_next):
             if queue_ms is None:  # never got a turn
                 queue_ms = (time.monotonic() - entered) * 1000
                 body["busy"] = True
+                request.state.search_busy = True
             response = JSONResponse(body, status_code=504)
     if queue_ms is not None:
         response.headers["X-RAG-Queue-Ms"] = f"{queue_ms:.1f}"
+    return response
+
+
+_FAILURE_REASONS = {401: "auth", 403: "auth", 422: "invalid", 503: "unavailable", 504: "timeout"}
+
+
+def _record_failure(code: str, status: int, busy: bool, raw_body: bytes, notes: List[str], seconds: float) -> None:
+    reason = "busy" if busy else _FAILURE_REASONS.get(status, "error")
+    user_id = query = ""
+    try:
+        payload = json.loads(raw_body)
+        user_id = str(resolve_scope(payload.get("user_token")).principal)
+        query = str(payload.get("query") or "")[:2000]  # only kept for a user we could verify
+    except Exception:
+        user_id = query = ""
+    logger.warning("Question failed: code=%s status=%s reason=%s user=%s after %.1fs", code, status, reason, user_id or "-", seconds)
+    if status == 401:
+        return  # no token at all: scanners, not users
+    try:
+        state_store.log_failed_question(
+            code=code, user_id=user_id, query=query, status=status, reason=reason, detail=" | ".join(notes), seconds=seconds,
+        )
+    except Exception as exc:
+        logger.warning("Failed question %s could not be stored: %s", code, type(exc).__name__)
+
+
+@app.middleware("http")
+async def record_failed_questions(request: Request, call_next):
+    """Give every failed question a code, show it to the user, and store what happened under it."""
+    if request.method != "POST" or not request.scope["path"].endswith("/api/ai-search"):
+        return await call_next(request)
+    started = time.monotonic()
+    raw_body = await request.body()
+    with question_warnings() as notes:
+        try:
+            response = await call_next(request)
+        except Exception as exc:
+            logger.exception("Unexpected error while answering a question")
+            notes.append(type(exc).__name__)
+            response = JSONResponse({"detail": "Internal error. Please retry."}, status_code=500)
+    if response.status_code >= 400:
+        code = uuid.uuid4().hex[:8]
+        response.headers["X-Error-Code"] = code
+        busy = getattr(request.state, "search_busy", False)
+        await to_thread.run_sync(
+            _record_failure, code, response.status_code, busy, raw_body, notes, time.monotonic() - started,
+        )
     return response
 
 
@@ -677,6 +732,7 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
+    expose_headers=["X-Error-Code"],
 )
 
 

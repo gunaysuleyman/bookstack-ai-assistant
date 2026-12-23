@@ -81,6 +81,17 @@ Politika modunda her soru yaklaşık 15 BookStack API isteği yapar: aday sayfal
 
 `RAG_MAX_ACTIVE_SEARCHES=4` ile aynı anda en çok 4 soru işlenir, `RAG_MAX_QUEUED_SEARCHES=20` ile 20 soru sırada bekler. İkisi de varsayılan olarak kapalıdır (0). Sıra doluysa (503) ya da soru süresi içinde sıra gelmediyse (504) yanıtta `"busy": true` bulunur ve widget hata yerine "high traffic" mesajı gösterir. Başka nedenli hatalar bu işareti taşımaz.
 
+### Hata kayıtları
+
+Hatayla biten her soru `failed_questions` tablosuna saat, kullanıcı, soru, HTTP durumu, sebep (`busy`, `timeout`, `unavailable`, `auth`, `invalid`, `error`), o sırada yazılan uyarılar ve süreyle kaydedilir. Kullanıcı widget'ta aynı kaydın 8 haneli kodunu görür (`X-Error-Code`). Doğrulanamayan kullanıcının sorusu saklanmaz; hiç token göndermeyen istekler yalnız günlüğe yazılır. Tablo son 10.000 kaydı tutar.
+
+```
+docker exec bookstack_rag_service python deploy/show_failures.py            # son 50 hata
+docker exec bookstack_rag_service python deploy/show_failures.py 1a2b3c4d   # tek kod
+```
+
+`RAG_LOG_DIR` verilirse servis günlüğü saatli olarak o klasöre de yazılır (`rag_service.log`, en çok 6 x 10 MB) ve konteyner yenilense de kalır.
+
 ### Dış gönderim için sürüm onayı
 
 `RAG_APPROVED_REVISIONS_FILE` ayarı, konteynerin içinde okunabilir bir JSON dosyasını gösterir. Dosya pozitif BookStack sayfa kimliklerini tam revizyon özetlerine eşler. Örneğin `{"42":"<64 karakterlik SHA-256>" }`. Boş bir eşleme hiçbir sayfayı onaylamaz. Adayları otomatik olarak dosyaya eklemeyin.

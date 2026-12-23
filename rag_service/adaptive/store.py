@@ -273,6 +273,17 @@ class StateStore:
                 cost_usd REAL,
                 evidence_json TEXT
             );
+            CREATE TABLE IF NOT EXISTS failed_questions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at REAL NOT NULL,
+                code TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                query TEXT NOT NULL,
+                status INTEGER NOT NULL,
+                reason TEXT NOT NULL,
+                detail TEXT NOT NULL,
+                seconds REAL NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS service_flags (
                 name TEXT PRIMARY KEY,
                 value TEXT NOT NULL,
@@ -1238,6 +1249,23 @@ class StateStore:
                 evidence_json,
             ),
         )
+
+    def log_failed_question(
+        self, *, code: str, user_id: str, query: str, status: int, reason: str, detail: str, seconds: float,
+        keep: int = 10_000,
+    ) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO failed_questions(created_at, code, user_id, query, status, reason, detail, seconds)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (time.time(), code, user_id, query, status, reason, detail, seconds),
+        )
+        self.conn.execute("DELETE FROM failed_questions WHERE id <= (SELECT MAX(id) FROM failed_questions) - ?", (keep,))
+
+    def failed_questions(self, limit: int = 50) -> List[sqlite3.Row]:
+        """The newest failed questions first."""
+        return self.conn.execute("SELECT * FROM failed_questions ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
 
     def _job(self, row: sqlite3.Row) -> SyncJob:
         payload = json.loads(row["payload_json"] or "{}")

@@ -78,6 +78,7 @@ services:
       - RERANKER_ENABLED=${RERANKER_ENABLED:-0}
       - MAX_MODEL_CALLS=${MAX_MODEL_CALLS:-6}
       - RAG_STATE_DIR=${RAG_DATA_DIR:-/app/chroma_db}
+      - RAG_LOG_DIR=${RAG_LOG_DIR:-/app/chroma_db/logs}
       - RAG_APPROVED_REVISIONS_FILE=${RAG_APPROVED_REVISIONS_FILE:-}
       # Egress policy (JSON deny list). Mutually exclusive with RAG_APPROVED_REVISIONS_FILE; one of them is
       # required whenever an AI provider key or a provider embedding model is configured.
