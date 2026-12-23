@@ -1024,6 +1024,13 @@
         login: "Sign in to BookStack to use the assistant.",
         thinking: ["Thinking", "Searching your pages", "Reading the relevant pages", "Checking the details", "Writing the answer"],
         thinkingLong: "Still working on it",
+        stepWaiting: "Waiting for a free turn",
+        stepUnderstanding: "Thinking",
+        stepSearching: "Searching your pages",
+        stepSearchingMore: "Looking a bit further",
+        stepReading: "Reading the relevant pages",
+        stepReadingCount: "Reading {count} passages",
+        stepWriting: "Writing the answer",
         auth: "Your session or permissions could not be verified. Refresh the page and try again.",
         unavailable: "The assistant cannot answer right now. Try again in a few seconds.",
         busy: "The assistant is experiencing high traffic right now. Please try again in a minute.",
@@ -2149,34 +2156,101 @@
     }, true);
 
     // Thinking ----------------------------------------------------------------------------------------------------
+    // Shows what the service reports. Until its first report, or without one, the steps follow the clock.
     function startThinking(row) {
       row.element.classList.add("ai-msg-thinking");
       row.body.innerHTML = '<div class="ai-thinking" role="status" aria-live="polite"><span class="ai-thinking-status"></span></div>';
+      const status = row.body.querySelector(".ai-thinking-status");
+      const handle = { element: row.element, body: row.body, host: row.character.host, timer: 0, ended: false };
+      let shownText = "";
+      let shownAt = 0;
+
+      function show(text, pose) {
+        shownAt = performance.now();
+        if (pose) row.character.set(pose);
+        if (text === shownText) return;
+        const first = !shownText;
+        shownText = text;
+        if (first) {
+          status.textContent = text + "…";
+          return;
+        }
+        status.classList.add("ai-fading");
+        setTimeout(function () {
+          status.textContent = shownText + "…";
+          status.classList.remove("ai-fading");
+        }, 250);
+      }
+
       // One pose for each line of the status.
       const poses = ["thinking", "searching", "reading", "reading", "writing"];
-      row.character.set(poses[0]);
-      const status = row.body.querySelector(".ai-thinking-status");
       const steps = t("thinking");
       let index = 0;
       let ticks = 0;
-      status.textContent = steps[0] + "…";
-      const timer = setInterval(function () {
+      show(steps[0], poses[0]);
+      handle.timer = setInterval(function () {
         ticks++;
         const next = ticks === 9 ? t("thinkingLong") : steps[index + 1];
         if (ticks > 9 || !next || (index >= steps.length - 1 && ticks !== 9)) return;
         index++;
-        if (poses[index]) row.character.set(poses[index]);
-        status.classList.add("ai-fading");
-        setTimeout(function () {
-          status.textContent = next + "…";
-          status.classList.remove("ai-fading");
-        }, 250);
+        show(next, poses[index]);
       }, 2600);
-      return { element: row.element, body: row.body, host: row.character.host, timer: timer };
+
+      // Reported steps are shown in order, each long enough to be read; a quick one may show a moment later.
+      let reported = [];
+      let seen = 0;
+      let searches = 0;
+      let turn = 0;
+      function showNext() {
+        turn = 0;
+        if (handle.ended || seen >= reported.length) return;
+        const wait = seen === 0 ? 0 : shownAt + 1000 - performance.now();
+        if (wait > 0) {
+          turn = setTimeout(showNext, wait);
+          return;
+        }
+        const step = reported[seen++] || {};
+        const count = Number(step.passages);
+        if (step.step === "waiting") show(t("stepWaiting"), "idle");
+        if (step.step === "understanding") show(t("stepUnderstanding"), "thinking");
+        if (step.step === "searching") show(t(++searches > 1 ? "stepSearchingMore" : "stepSearching"), "searching");
+        if (step.step === "reading") show(count > 1 ? t("stepReadingCount", { count: count }) : t("stepReading"), "reading");
+        if (step.step === "writing") show(t("stepWriting"), "writing");
+        showNext();
+      }
+      handle.report = function (list) {
+        if (!Array.isArray(list) || !list.length || handle.ended) return;
+        clearInterval(handle.timer);
+        reported = list;
+        if (!turn) showNext();
+      };
+      return handle;
+    }
+
+    // Asks the service, beside the question itself, which steps it has taken so far.
+    async function followSteps(number, thinking, signal) {
+      let misses = 0;
+      while (misses < 3) {
+        await new Promise(function (resolve) { setTimeout(resolve, 600); });
+        if (thinking.ended || signal.aborted) return;
+        try {
+          const response = await fetch(RAG_SERVICE_URL, { headers: { "X-Progress-Id": number }, signal: signal });
+          if (!response.ok) return; // a service without this report
+          thinking.report((await response.json()).steps);
+          misses = 0;
+        } catch (e) {
+          misses++;
+        }
+      }
+    }
+
+    function questionNumber() {
+      return Array.from(crypto.getRandomValues(new Uint8Array(16)), function (byte) { return byte.toString(16).padStart(2, "0"); }).join("");
     }
 
     function stopThinking(handle) {
       if (!handle) return;
+      handle.ended = true;
       clearInterval(handle.timer);
       if (!handle.element.classList.contains("ai-msg-thinking")) return;
       const from = handle.host.getBoundingClientRect();
@@ -2970,13 +3044,16 @@
           if (other !== turn && other.a) history.push({ role: "assistant", content: other.a });
         });
         const thinking = startThinking(row);
+        const number = questionNumber();
+        followSteps(number, thinking, control.request.signal);
         follow();
 
         try {
           const response = await fetch(RAG_SERVICE_URL, {
             method: "POST",
             headers: {
-              "Content-Type": "application/json"
+              "Content-Type": "application/json",
+              "X-Progress-Id": number
             },
             signal: control.request.signal,
             body: JSON.stringify({

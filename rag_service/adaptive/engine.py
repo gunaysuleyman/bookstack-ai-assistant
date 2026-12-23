@@ -14,6 +14,7 @@ from adaptive.egress_policy import (
 from adaptive.hybrid import HybridSearcher, dedupe_candidates, rank_candidates
 from adaptive.language import fixed_text, small_talk_reply
 from adaptive.packer import pack_context
+from adaptive.progress import report_step
 from adaptive.provider import (
     BudgetExhausted, CallBudget, FunctionCall, IncompleteResponse, bind_budget, function_response_content,
     remaining_model_calls,
@@ -762,6 +763,7 @@ class AdaptiveEngine:
         note = ""
         for attempt in (0, 1):
             prompt = user_prompt if not note else f"{user_prompt}\n\nROUTING NOTE:\n{note}"
+            report_step("understanding")
             try:
                 first = self._invoke_llm(
                     instructions,
@@ -929,6 +931,7 @@ class AdaptiveEngine:
     def _ask_clarification(
         self, query: str, history_text: str = "", *, ambiguity: str = "", page_ids: Optional[List[int]] = None,
     ) -> str:
+        report_step("writing")
         instruction = (
             "Use the bounded conversation history to resolve references in the latest user message. "
             "If the request remains ambiguous, ask exactly one concise question that distinguishes the "
@@ -990,6 +993,7 @@ class AdaptiveEngine:
             return {"ok": False, "error": decision["reason"]}
         if not decision["tool"]:
             return {"ok": True, "intent": decision["intent"]}
+        report_step("reading" if decision["tool"] == "summarize_current_page" else "searching")
         metadata = {}
         if decision["tool"] in {"document_search", "search_current_page"} and (
             self.settings.multi_query or self.settings.reranker_enabled
@@ -1042,6 +1046,7 @@ class AdaptiveEngine:
                 search_options = {}
                 if search_tool == "document_search" and self.settings.multi_query:
                     search_options["judge_candidates"] = self._judge_candidate_limit()
+                report_step("searching")
                 # The judge wrote this query after reading the evidence: its embedding declares those pages.
                 with derived_from(trace.get("judged_page_ids") or []) if self.policy is not None else nullcontext():
                     followup = self._admit_payload(self.tools.execute(
@@ -1149,6 +1154,7 @@ class AdaptiveEngine:
         candidates = self._admit_passages(candidates)
         judgment = None
         if candidates:
+            report_step("reading", passages=len(candidates))
             prompt = evidence_judge_prompt(
                 query,
                 self.settings.max_tool_result_passages,
@@ -1253,6 +1259,7 @@ class AdaptiveEngine:
         routing,
         reroute_reason,
     ) -> dict:
+        report_step("writing")
         if self.policy is not None:
             payloads = [self._admit_payload(payload) for payload in payloads]
             selected = self._admit_candidates(selected)
@@ -1434,6 +1441,7 @@ class AdaptiveEngine:
 
     def _conversation(self, query, history, diagnostics, plan):
         """Greeting, thanks, small talk or "what can you do?": no document content goes to the model."""
+        report_step("writing")
         fallback = self._greeting(query)
         if self.settings.answer_mode != "llm" or self.llm is None:
             return self._finish(fallback, [], "conversation", 0, plan, [], 0, diagnostics)
@@ -1631,6 +1639,7 @@ class AdaptiveEngine:
 
     def _retrieve(self, plan: QueryPlan, scope: AuthorizationScope, current_page, budget: CallBudget):
         budget.check_time()
+        report_step("searching")
         query = plan.primary_query or (plan.sub_questions[0] if plan.sub_questions else "")
         limit = min(self.settings.max_candidates, self.settings.candidate_batch)
         found = self.searcher.search(query, scope, limit)
@@ -1694,6 +1703,7 @@ class AdaptiveEngine:
         return candidates
 
     def _compose(self, query, package, history, stop_reason: str) -> str:
+        report_step("writing")
         if self.policy is not None:
             # Extractive and model answers alike use only pages bound to their live, policy-allowed revision.
             package.selected = self._admit_candidates(package.selected)

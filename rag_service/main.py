@@ -29,6 +29,7 @@ from adaptive.language import fixed_text
 from adaptive.indexer import Indexer
 from adaptive.jobs import apply_page_job
 from adaptive.policy_cleanup import cleanup_unpublished, image_origin_pages, requeue_stale_dependents
+from adaptive.progress import steps_of, track_progress
 from adaptive.request_limits import (
     RequestDeadlineExceeded, SearchAdmission, SearchQueueFull, bind_request_deadline, remaining_request_seconds,
 )
@@ -58,7 +59,19 @@ class _MaskUrlToken(logging.Filter):
         return True
 
 
+class _SkipProgressRequests(logging.Filter):
+    """The chat box asks for the current step more than once a second; those lines would bury the others."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        return not (
+            isinstance(args, tuple) and len(args) == 5
+            and args[1] == "GET" and str(args[2]).endswith("/api/ai-search") and args[4] == 200
+        )
+
+
 logging.getLogger("uvicorn.access").addFilter(_MaskUrlToken())
+logging.getLogger("uvicorn.access").addFilter(_SkipProgressRequests())
 note_warnings()
 if os.getenv("RAG_LOG_DIR", "").strip():
     add_log_file(os.environ["RAG_LOG_DIR"].strip())
@@ -697,12 +710,15 @@ def _record_failure(code: str, status: int, busy: bool, raw_body: bytes, notes: 
 
 @app.middleware("http")
 async def record_failed_questions(request: Request, call_next):
-    """Give every failed question a code, show it to the user, and store what happened under it."""
+    """Give every failed question a code, show it to the user, and store what happened under it.
+
+    Outermost, so the steps it tracks for the chat box include waiting for a turn.
+    """
     if request.method != "POST" or not request.scope["path"].endswith("/api/ai-search"):
         return await call_next(request)
     started = time.monotonic()
     raw_body = await request.body()
-    with question_warnings() as notes:
+    with track_progress(request.headers.get("X-Progress-Id")), question_warnings() as notes:
         try:
             response = await call_next(request)
         except Exception as exc:
@@ -777,6 +793,12 @@ def _with_answer_text(result: dict, query: str) -> dict:
         result["answer"] = fixed_text("missing", query)
         result["sources"] = []
     return result
+
+
+@app.get("/api/ai-search")
+async def search_progress(x_progress_id: Optional[str] = Header(None)):
+    """The steps so far of a question that is still being answered; empty when there is none under this number."""
+    return JSONResponse({"steps": steps_of(x_progress_id)}, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/ai-search")

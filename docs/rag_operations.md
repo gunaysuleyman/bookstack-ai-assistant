@@ -83,6 +83,10 @@ Politika modunda her soru yaklaşık 15 BookStack API isteği yapar: aday sayfal
 
 Öndeki nginx'te `/api/ai-search` için `proxy_read_timeout` değeri `REQUEST_DEADLINE_SECONDS` değerinden büyük olmalıdır (üretimde 100 sn ve 90 sn). nginx varsayılanı 60 saniyedir; o zaman sırada uzun bekleyen kullanıcı kodsuz bir 504 görür.
 
+### Adım bildirimi
+
+Soru işlenirken widget aynı adrese `GET /api/ai-search` isteğiyle yaklaşık 0,6 saniyede bir o ana kadarki adımları sorar: `waiting`, `understanding`, `searching`, `reading` (okunan parça sayısıyla), `writing`. Soru, tarayıcının ürettiği rastgele `X-Progress-Id` ile bulunur. Yanıtta sayfa adı, metin, kullanıcı veya soru yer almaz. Adımlar yalnız sürecin belleğinde tutulur ve cevap verilince silinir; bu yüzden servis tek worker ile çalışmalıdır (Dockerfile böyledir). Öndeki nginx bu adreste GET isteğine izin vermelidir. Bildirim alınamazsa cevap etkilenmez, widget adımları süreye göre gösterir. Başarılı adım istekleri erişim günlüğüne yazılmaz.
+
 ### Hata kayıtları
 
 Hatayla biten her soru `failed_questions` tablosuna saat, kullanıcı, soru, HTTP durumu, sebep (`busy`, `timeout`, `unavailable`, `auth`, `invalid`, `error`), o sırada yazılan uyarılar ve süreyle kaydedilir. Kullanıcı widget'ta aynı kaydın 8 haneli kodunu görür (`X-Error-Code`). Doğrulanamayan kullanıcının sorusu saklanmaz; hiç token göndermeyen istekler yalnız günlüğe yazılır. Tablo son 10.000 kaydı tutar.

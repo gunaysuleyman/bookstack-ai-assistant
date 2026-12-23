@@ -8,6 +8,8 @@ from typing import Optional, Tuple
 
 import anyio
 
+from adaptive.progress import report_step
+
 
 class SearchQueueFull(RuntimeError):
     pass
@@ -128,6 +130,8 @@ class SearchAdmission:
         except anyio.WouldBlock:
             raise SearchQueueFull("Search queue is full") from None
         try:
+            if self._active.value == 0:
+                report_step("waiting")
             with anyio.move_on_after(remaining_request_seconds()) as wait:
                 await self._active.acquire()
             if wait.cancelled_caught:
