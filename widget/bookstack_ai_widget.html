@@ -123,15 +123,27 @@
   }
 
   .ai-char {
+    position: relative;
     flex: none;
     line-height: 0;
   }
 
   .ai-char svg {
+    position: relative;
     display: block;
     width: 100%;
     height: auto;
     overflow: visible;
+  }
+
+  .ai-halo {
+    position: absolute;
+    left: -37.44%;
+    top: -42.29%;
+    width: 174.36%;
+    height: 180.85%;
+    max-width: none;
+    pointer-events: none;
   }
 
   .ai-char-rim {
@@ -360,9 +372,9 @@
   .ai-scene .ai-char {
     position: absolute;
     left: 50%;
-    top: 16px;
-    width: 128px;
-    margin-left: -64px;
+    top: 24px;
+    width: 122px;
+    margin-left: -61px;
   }
 
   .ai-scene-word {
@@ -490,11 +502,18 @@
   }
 
   .ai-msg-assistant.ai-msg-thinking {
-    grid-template-columns: 76px minmax(0, 1fr);
+    grid-template-columns: 106px minmax(0, 1fr);
     align-items: center;
+    min-height: 112px;
+  }
+
+  .ai-msg-thinking .ai-char {
+    width: 74px;
+    margin-left: 14px;
   }
 
   .ai-msg-body {
+    position: relative;
     min-width: 0;
     padding-top: 7px;
   }
@@ -928,6 +947,14 @@
     }
   }
 
+  /* No room for the words "New chat" next to the title: only the plus sign shows. */
+  @media (max-width: 400px) {
+    #ai-chat-panel #ai-chat-reset-btn {
+      gap: 0;
+      font-size: 0;
+    }
+  }
+
   @media (max-height: 560px) {
     .ai-scene {
       height: 104px;
@@ -1048,7 +1075,8 @@
 
     // The assistant's character ----------------------------------------------------------------------------------
     // The liquid speech bubble of cApStAn Tools with its own symbol: the water inside takes the shape of an open
-    // book and the eyes read it. States: idle, reading (thinking), answering, done, trouble.
+    // book and the eyes read it. States: idle; thinking, searching, reading and writing
+    // while the answer is on its way; answering, done, trouble.
     // Nothing here is a recorded loop. Springs move the body and the face, a small wave model moves the water, and
     // the states only push them, so every change flows on from the movement before it.
     const BUBBLE = "M260 86C355 84 432 142 434 226C436 312 366 372 274 372C252 372 232 370 214 365C190 392 150 418 112 424C132 398 142 368 140 342C104 312 86 272 86 230C86 144 165 88 260 86Z";
@@ -1059,11 +1087,14 @@
       BUBBLE_POINTS.push({ dx: dx, dy: dy, angle: Math.atan2(dy, dx), tail: x < 235 ? Math.max(0, (y - 340) / 84) : 0 });
     });
     const POSES = {
-      idle: { level: 304, book: 1, wave: 0.5, open: 1, smile: 0.8, joy: 0, sad: 0, rise: 0.12 },
-      reading: { level: 303, book: 1.14, wave: 0.35, open: 0.84, smile: 0.35, joy: 0, sad: 0, rise: 0.2 },
-      answering: { level: 292, book: 0.84, wave: 1, open: 1.06, smile: 0.95, joy: 0, sad: 0, rise: 1 },
-      done: { level: 299, book: 1.06, wave: 0.8, open: 1, smile: 1.3, joy: 1, sad: 0, rise: 0.8 },
-      trouble: { level: 330, book: 0.42, wave: 0.3, open: 0.9, smile: -0.75, joy: 0, sad: 1, rise: 0 }
+      idle: { level: 304, book: 1, wave: 0.5, open: 1, smile: 0.8, joy: 0, sad: 0, rise: 0.12, glow: 0.42, beam: 0, pace: 0.6 },
+      thinking: { level: 304, book: 0.94, wave: 0.5, open: 1.04, smile: 0.35, joy: 0, sad: 0, rise: 0.45, glow: 0.62, beam: 0, pace: 1 },
+      searching: { level: 302, book: 1.06, wave: 0.6, open: 1.1, smile: 0.5, joy: 0, sad: 0, rise: 0.2, glow: 0.66, beam: 1, pace: 1.1 },
+      reading: { level: 303, book: 1.14, wave: 0.35, open: 0.84, smile: 0.35, joy: 0, sad: 0, rise: 0.2, glow: 0.6, beam: 0, pace: 0.8 },
+      writing: { level: 290, book: 0.9, wave: 1.25, open: 0.9, smile: 0.55, joy: 0, sad: 0, rise: 1, glow: 0.86, beam: 0.25, pace: 1.9 },
+      answering: { level: 292, book: 0.84, wave: 1, open: 1.06, smile: 0.95, joy: 0, sad: 0, rise: 1, glow: 0.8, beam: 0, pace: 1.5 },
+      done: { level: 299, book: 1.06, wave: 0.8, open: 1, smile: 1.3, joy: 1, sad: 0, rise: 0.8, glow: 0.95, beam: 0, pace: 1.3 },
+      trouble: { level: 330, book: 0.42, wave: 0.3, open: 0.9, smile: -0.75, joy: 0, sad: 1, rise: 0, glow: 0.14, beam: 0, pace: 0.3 }
     };
     const COLUMNS = 25; // of the wave model, from x = 68 to x = 452
     const stillMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -1149,8 +1180,8 @@
         host: host, small: small, parts: parts, live: live, calm: live ? 1 : 0, state: "idle", since: 0, time: Math.random() * 40,
         pose: Object.assign({ eyeX: 0, eyeY: 0.1, tilt: 0, squash: 0, wobble: 0, ripple: 0, talk: 0 }, POSES.idle),
         speed: {}, hop: 0, hopSpeed: 0, water: new Float32Array(COLUMNS), waterSpeed: new Float32Array(COLUMNS),
-        gazeX: 0, gazeY: 0.1, nextGaze: 1, nextBlink: 1.5, blink: 1, nextWord: 0, turns: 0,
-        leaves: parts["leaf-page"].map(function () { return { progress: 1, wait: 0 }; }),
+        halo: null, swarm: null, dark: false, tiny: small, nextLook: 0, dawn: 0, flow: Math.random() * 40, beam: 0, gazeX: 0, gazeY: 0.1, nextGaze: 1, nextBlink: 1.5, blink: 1, nextWord: 0, turns: 0,
+        leaves: parts["leaf-page"].map(function () { return { progress: 1, wait: 0, time: 1.2 }; }),
         bubbles: parts.drop.map(function (_, index) { return { x: 170 + index * 48, y: 410 + index * 34, r: 5 + index % 3 * 2.5 }; }),
         spray: Array.from(parts.spray[0].children).map(function () { return { life: 0, x: 0, y: 0, vx: 0, vy: 0, r: 0 }; })
       };
@@ -1164,7 +1195,16 @@
           settleCharacter(character);
           return;
         }
-        if (state === "reading") push(character, "tilt", 0.5);
+        character.nextGaze = 0;
+        if (state === "thinking" || state === "reading") push(character, "tilt", 0.5);
+        if (state === "searching") {
+          push(character, "tilt", -1);
+          push(character, "wobble", 0.35);
+        }
+        if (state === "writing") {
+          push(character, "wobble", 0.45);
+          splash(character, 260, -120);
+        }
         if (state === "answering") {
           push(character, "tilt", 1.3);
           push(character, "wobble", 0.5);
@@ -1182,6 +1222,7 @@
         if (character.time < character.nextWord) return;
         character.nextWord = character.time + 0.1 + Math.random() * 0.07;
         push(character, "talk", 17 + Math.random() * 13);
+        push(character, "glow", 1.1);
         splash(character, 130 + Math.random() * 260, -34 - Math.random() * 30);
       };
       character.setLive = function (isLive) {
@@ -1419,7 +1460,10 @@
       character.waterSpeed.fill(0);
       character.leaves.forEach(function (page) { page.progress = 1; page.wait = 0; });
       character.spray.forEach(function (drop) { drop.life = 0; });
-      if (stillMotion.matches) character.calm = 0;
+      if (stillMotion.matches) {
+        character.calm = 0;
+        if (character.halo) character.halo.clearRect(0, 0, LIGHT_PIXELS, LIGHT_PIXELS);
+      }
       drawCharacter(character);
     }
 
@@ -1433,7 +1477,7 @@
         // Two pages, then one page, with two lines read in between.
         const round = character.since % 3.3;
         if (round < dt * 1.01) {
-          character.leaves[0].progress = 0.001;
+          turnPage(character, 0, 1.2);
           if (character.turns % 2 === 0) character.leaves[1].wait = 0.24;
           character.turns++;
           splash(character, 350, -46);
@@ -1446,6 +1490,28 @@
           character.gazeX = -0.95 + Math.floor(line % 1 * 5) * 0.46;
           character.gazeY = line < 1 ? 0.75 : 1.1;
         }
+      } else if (character.state === "thinking") {
+        // Looks up and weighs the question, now on one side, now on the other.
+        const side = Math.floor(character.since / 1.5) % 2 ? -1 : 1;
+        character.gazeX = 0.62 * side;
+        character.gazeY = -0.85;
+        if (Math.floor(before / 1.5) !== Math.floor(character.since / 1.5)) push(character, "tilt", side * 0.8);
+      } else if (character.state === "searching") {
+        // Flicks through the pages and looks from place to place.
+        const flick = Math.floor(character.since / 0.42);
+        if (flick !== Math.floor(before / 0.42) || before === 0) {
+          turnPage(character, flick % 2, 0.74);
+          const spot = [[-0.95, 0.5], [0.8, 0.9], [-0.35, 1.05], [0.95, 0.3], [0, 0.8]][flick % 5];
+          character.gazeX = spot[0];
+          character.gazeY = spot[1];
+          push(character, "tilt", spot[0] * 0.3);
+        }
+      } else if (character.state === "writing") {
+        // Eyes follow a line being written; the water works.
+        const line = character.since % 1.7 / 1.7;
+        character.gazeX = line < 0.86 ? -0.85 + 1.75 * line / 0.86 : 0.9 - 1.75 * (line - 0.86) / 0.14;
+        character.gazeY = 0.95;
+        if (Math.random() < dt * 5) splash(character, 130 + Math.random() * 260, -50);
       } else if (character.state === "answering") {
         character.gazeX = 0.95;
         character.gazeY = 0.25;
@@ -1487,8 +1553,14 @@
       }
     }
 
+    function turnPage(character, index, time) {
+      character.leaves[index].progress = 0.001;
+      character.leaves[index].time = time;
+    }
+
     function stepCharacter(character, dt) {
       character.time += dt;
+      character.flow += character.pose.pace * dt;
       character.calm += ((character.live ? 1 : 0) - character.calm) * (1 - Math.exp(-3.2 * dt));
       if (character.live) directCharacter(character, dt);
       else character.gazeX = character.gazeY = 0;
@@ -1500,6 +1572,9 @@
       pull(character, "level", goal.level, 70, 13, dt);
       pull(character, "book", goal.book, 60, 11, dt);
       pull(character, "wave", goal.wave, 30, 11, dt);
+      pull(character, "glow", goal.glow * (character.state === "writing" ? 1 + 0.16 * Math.sin(character.since * 3.1) : 1), 34, 11, dt);
+      pull(character, "beam", goal.beam, 20, 9, dt);
+      pull(character, "pace", goal.pace, 20, 9, dt);
       pull(character, "rise", goal.rise, 30, 11, dt);
       pull(character, "open", goal.open, 160, 19, dt);
       pull(character, "sad", goal.sad, 90, 17, dt);
@@ -1542,13 +1617,13 @@
       }
       for (let i = 0; i < COLUMNS; i++) water[i] = Math.max(-34, Math.min(34, water[i] + speed[i] * dt));
 
-      character.leaves.forEach(function (page) {
+      character.leaves.forEach(function (page, index) {
         if (page.wait > 0) {
           page.wait -= dt;
-          if (page.wait <= 0) page.progress = 0.001;
+          if (page.wait <= 0) turnPage(character, index, 1.2);
         }
         if (page.progress >= 1) return;
-        page.progress += dt / 1.2;
+        page.progress += dt / page.time;
         if (page.progress >= 1) {
           splash(character, 165, 70);
           push(character, "tilt", -0.22);
@@ -1570,6 +1645,394 @@
         drop.x += drop.vx * dt;
         drop.y += drop.vy * dt;
       });
+    }
+
+    // Light around the character ---------------------------------------------------------------------------------
+    // Silky bands of light and a swarm of points live around the outside of the bubble. The points show what the
+    // assistant is doing: they weigh the question, fetch pages, run along lines of text, chase each other while the
+    // model writes, swing with the words and burst when the answer is there. One WebGL canvas draws for everyone and
+    // each character shows a copy behind itself. It is prepared when
+    // someone reaches for the assistant, never while a page loads. Without WebGL there is simply no light.
+    const LIGHT_REACH = 340; // half the width of the picture, in units of the drawing
+    const LIGHT_PIXELS = 512;
+    const LIGHT_POINTS = 264;
+    const LIGHT_PAGES = 5; // the pages it fetches from while searching
+    const TURN = Math.PI * 2;
+    const BAND_SHADER = `precision highp float;
+      varying vec2 v; uniform sampler2D field; uniform vec4 move; uniform vec4 light; uniform vec2 extra;
+      float hash(vec3 p) { p = fract(floor(p + 0.5) * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
+      float noise(vec3 x) {
+        vec3 i = floor(x), f = fract(x); f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+        return mix(mix(mix(hash(i), hash(i + vec3(1, 0, 0)), f.x), mix(hash(i + vec3(0, 1, 0)), hash(i + vec3(1, 1, 0)), f.x), f.y),
+          mix(mix(hash(i + vec3(0, 0, 1)), hash(i + vec3(1, 0, 1)), f.x), mix(hash(i + vec3(0, 1, 1)), hash(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+      }
+      vec3 tint(float t) {
+        t = fract(t) * 3.0; float f = smoothstep(0.0, 1.0, fract(t));
+        vec3 a = vec3(0.16, 0.36, 0.96), b = vec3(0.16, 0.66, 0.98), c = vec3(0.42, 0.90, 0.98);
+        return t < 1.0 ? mix(a, b, f) : t < 2.0 ? mix(b, c, f) : mix(c, a, f);
+      }
+      void main() {
+        vec2 p = v * 1.954 - vec2(0.0, move.x);
+        float c = cos(move.y), s = sin(move.y);
+        p = vec2(c * p.x - s * p.y, s * p.x + c * p.y) / vec2(1.0 - move.z * 0.75, 1.0 + move.z);
+        float d = (texture2D(field, vec2(p.x, -p.y) / 3.908 + 0.5).r * 255.0 - 128.0) / 100.0;
+        p.y -= 0.092;
+        float r = length(p), t = light.y, power = light.x;
+        vec2 o = mix(p / max(r, 0.001), p, 0.35);
+        float beam = pow(0.5 + 0.5 * cos(atan(p.y, p.x) - light.z), 5.0) * light.w;
+        vec3 sum = vec3(0.0); float a = 0.0;
+        for (int i = 0; i < 3; i++) {
+          float k = float(i);
+          float sway = noise(vec3(o * (1.15 + k * 0.35) + k * 7.0, t * (0.42 + k * 0.13)));
+          float at = 0.015 + k * 0.075 * power + (sway - 0.42) * (0.16 + 0.16 * k) * power + beam * 0.10 * k;
+          float thin = 0.035 + 0.055 * noise(vec3(o * 2.3 - k * 4.0, -t * 0.5)) + 0.02 * k;
+          float band = exp(-pow((d - at) / thin, 2.0)) * (0.62 - 0.13 * k);
+          band += exp(-max(d, 0.0) / (0.07 + 0.09 * power)) * 0.13;
+          sum += tint(0.18 * k + sway * 0.8 + t * 0.045 + o.x * 0.12) * band; a += band;
+        }
+        vec3 color = sum / max(a, 0.001);
+        float pulse = exp(-pow((d - extra.x * 0.8) / 0.07, 2.0)) * step(0.001, extra.x) * (1.0 - extra.x) * 0.6;
+        color = mix(color, vec3(0.45, 0.88, 1.0), pulse);
+        a = (a * (0.75 + 0.5 * beam) * power + pulse) * smoothstep(1.86, 1.35, r) * smoothstep(-0.10, -0.03, d);
+        a = clamp(a, 0.0, 0.88);
+        gl_FragColor = vec4(mix(color, color * 1.08 + 0.05, extra.y) * a, a);
+      }`;
+    const POINT_SHADER = `precision mediump float;
+      varying float power; uniform float dark;
+      void main() {
+        float r = length(gl_PointCoord - 0.5) * 2.0;
+        float core = smoothstep(0.46, 0.20, r), mist = pow(max(0.0, 1.0 - r), 2.0);
+        vec3 deep = mix(vec3(0.03, 0.42, 0.86), vec3(0.35, 0.78, 1.0), dark);
+        vec3 color = mix(deep, mix(vec3(0.05, 0.30, 0.80), vec3(0.93, 0.99, 1.0), dark), core);
+        float a = clamp((core * 0.95 + mist * 0.38) * power, 0.0, 1.0);
+        gl_FragColor = vec4(color * a, a * mix(1.0, 0.75, dark));
+      }`;
+    let lightPainter = null;
+    let bubbleRim = null;
+
+    function bubbleEdge() {
+      const numbers = BUBBLE.match(/-?[\d.]+/g).map(Number);
+      const edge = [];
+      let fromX = numbers[0];
+      let fromY = numbers[1];
+      for (let i = 2; i < numbers.length; i += 6) {
+        for (let k = 1; k <= 11; k++) {
+          const t = k / 11;
+          const u = 1 - t;
+          edge.push(u * u * u * fromX + 3 * u * u * t * numbers[i] + 3 * u * t * t * numbers[i + 2] + t * t * t * numbers[i + 4],
+            u * u * u * fromY + 3 * u * u * t * numbers[i + 1] + 3 * u * t * t * numbers[i + 3] + t * t * t * numbers[i + 5]);
+        }
+        fromX = numbers[i + 4];
+        fromY = numbers[i + 5];
+      }
+      return edge;
+    }
+
+    // How far every point is from the edge of the bubble, for the shader.
+    function bubbleField(size) {
+      const edge = bubbleEdge();
+      const field = new Uint8Array(size * size);
+      for (let row = 0; row < size; row++) {
+        for (let column = 0; column < size; column++) {
+          const x = 260 + ((column + 0.5) / size * 2 - 1) * LIGHT_REACH;
+          const y = 245 + ((row + 0.5) / size * 2 - 1) * LIGHT_REACH;
+          let nearest = 1e9;
+          let inside = false;
+          for (let k = 0, last = edge.length - 2; k < edge.length; last = k, k += 2) {
+            const dx = edge[k] - edge[last];
+            const dy = edge[k + 1] - edge[last + 1];
+            const along = Math.max(0, Math.min(1, ((x - edge[last]) * dx + (y - edge[last + 1]) * dy) / (dx * dx + dy * dy || 1)));
+            const offX = x - edge[last] - dx * along;
+            const offY = y - edge[last + 1] - dy * along;
+            nearest = Math.min(nearest, offX * offX + offY * offY);
+            if ((edge[last + 1] > y) !== (edge[k + 1] > y) && x < dx * (y - edge[last + 1]) / dy + edge[last]) inside = !inside;
+          }
+          field[row * size + column] = Math.max(0, Math.min(255, 128 + (inside ? -1 : 1) * Math.sqrt(nearest) / 1.74));
+        }
+      }
+      return field;
+    }
+
+    // Distance from the middle to the edge in every direction, a little smoothed so the points flow past the tail.
+    function rimAt(angle) {
+      if (!bubbleRim) {
+        const rough = new Float32Array(96).fill(150);
+        const edge = bubbleEdge();
+        for (let k = 0; k < edge.length; k += 2) {
+          const dx = edge[k] - 260;
+          const dy = edge[k + 1] - 229;
+          const bin = Math.round((Math.atan2(dy, dx) / TURN + 1) * 96) % 96;
+          for (let near = -1; near <= 1; near++) {
+            const slot = (bin + near + 96) % 96;
+            rough[slot] = Math.max(rough[slot], Math.hypot(dx, dy) - Math.abs(near) * 6);
+          }
+        }
+        bubbleRim = rough.map(function (_, i) {
+          let sum = 0;
+          for (let near = -2; near <= 2; near++) sum += rough[(i + near + 96) % 96] * [6, 4, 1][Math.abs(near)];
+          return sum / 16;
+        });
+      }
+      const at = ((angle / TURN) % 1 + 1) % 1 * 96;
+      const slot = Math.floor(at);
+      return bubbleRim[slot % 96] + (bubbleRim[(slot + 1) % 96] - bubbleRim[slot % 96]) * (at - slot);
+    }
+
+    function pageAngle(page, time) {
+      return -2.75 + page * TURN / LIGHT_PAGES + 0.10 * Math.sin(time * 0.7 + page);
+    }
+
+    function createSwarm() {
+      const swarm = { points: [], place: new Float32Array(LIGHT_POINTS * 2), speed: new Float32Array(LIGHT_POINTS * 2), power: new Float32Array(LIGHT_POINTS), out: [0, 0, 0], fresh: true };
+      for (let i = 0; i < LIGHT_POINTS; i++) swarm.points.push([Math.random(), Math.random(), Math.random()]);
+      return swarm;
+    }
+
+    // Where a point wants to be now: x and y from the middle of the bubble, and how bright it is.
+    function aimPoint(character, i, out) {
+      const chance = character.swarm.points[i];
+      const share = i / LIGHT_POINTS;
+      const time = character.time;
+      const since = character.since;
+      let angle = share * TURN + time * 0.14;
+      let off = 15 + 6 * Math.sin(angle * 3 + time * 1.1) + 3 * Math.sin(angle * 5 - time * 0.8);
+      out[2] = 0.26 + 0.30 * (0.5 + 0.5 * Math.sin(angle * 2 - time * 1.7));
+
+      if (character.state === "thinking") {
+        // Loose thoughts: groups drift around, spread out and come together again.
+        const group = i % 7;
+        const way = group % 2 ? -1 : 1;
+        const gather = 0.5 + 0.5 * Math.sin(time * 1.5 + group * 1.9);
+        angle = group * TURN / 7 + way * time * (0.42 + 0.07 * group) + (chance[1] - 0.5) * (0.35 + 0.95 * gather);
+        off = 14 + 92 * chance[0] * (0.25 + 0.75 * gather) + 5 * Math.sin(time * 2.3 + i);
+        const blink = 0.5 + 0.5 * Math.sin(time * 3.1 + i * 2.4);
+        out[2] = 0.22 + 0.85 * blink * blink * blink;
+      } else if (character.state === "searching") {
+        // Calls out to the pages: sparks leave the bubble, light up a page and bring something back.
+        const beat = since / 0.72;
+        const active = Math.floor(beat) % LIGHT_PAGES;
+        const step = beat % 1;
+        if (i < LIGHT_PAGES * 24) {
+          const page = Math.floor(i / 24);
+          const dot = i % 24;
+          const seen = beat >= page + 0.45;
+          const turn = pageAngle(page, time);
+          const pop = page === active ? Math.sin(Math.PI * step) : 0;
+          const middle = rimAt(turn) + 80 + 8 * pop;
+          const wide = character.tiny ? 3 : 4;
+          const size = (1 + 0.18 * pop) * (character.tiny ? 1.5 : 1);
+          out[0] = Math.cos(turn) * middle + (dot % wide - (wide - 1) / 2) * 11 * size;
+          out[1] = Math.sin(turn) * middle * 0.94 + (Math.floor(dot / wide) - (character.tiny ? 1.5 : 2.5)) * 10 * size;
+          out[2] = dot === wide - 1 || (character.tiny && dot > 11) ? 0 : 0.26 + (seen ? 0.32 : 0) + 0.75 * pop;
+          return;
+        }
+        if (i % 3 !== 0) {
+          const travel = Math.max(0, Math.min(1, step * 1.5 - chance[0] * 0.45));
+          const way = Math.sin(Math.PI * travel);
+          const turn = pageAngle(active, time) + (chance[1] - 0.5) * 0.34 * (1 - way) + (travel < 0.5 ? 0.10 : -0.10) * way;
+          angle = turn;
+          off = 4 + 72 * way;
+          out[2] = 0.25 + 0.85 * way;
+        }
+      } else if (character.state === "reading") {
+        // Lines of text run around the bubble; a light reads along them and some words stay lit.
+        const line = i % 3;
+        const along = Math.floor(i / 3) / (LIGHT_POINTS / 3);
+        const word = Math.floor(along * 17);
+        angle = along * TURN + (line % 2 ? -1 : 1) * time * 0.16;
+        off = 17 + line * 25;
+        const gap = (along * 17) % 1 > 0.78;
+        const light = Math.pow(0.5 + 0.5 * Math.cos(angle - time * 2.5 + line * 0.5), 9);
+        const kept = (word * 7 + line * 5) % 6 === 0 && since > 0.7;
+        out[2] = gap ? 0 : 0.17 + 0.95 * light + (kept ? 0.6 : 0);
+      } else if (character.state === "writing") {
+        // The model works: comets chase each other around the bubble.
+        if (i % 4 !== 0) {
+          const comet = i % 4 - 1;
+          const way = comet === 1 ? -1 : 1;
+          const lag = chance[0] * chance[0] * 1.9;
+          angle = way * (time * (2.9 - comet * 0.25) - lag) + comet * 2.1;
+          off = 20 + comet * 25 + (chance[1] - 0.5) * (4 + 9 * lag);
+          out[2] = Math.pow(1 - lag / 1.9, 1.3) * 1.5 + 0.04;
+          out[0] = Math.cos(angle) * (rimAt(angle) + off);
+          out[1] = Math.sin(angle) * (rimAt(angle) + off);
+          return;
+        }
+        off = 8;
+        out[2] = 0.14;
+      } else if (character.state === "answering") {
+        // Swings with the words.
+        const voice = Math.max(0, Math.min(1.2, character.pose.talk * 2.2));
+        off = 13 + (0.25 + voice) * (15 + 15 * Math.sin(angle * 6 - time * 7)) * (0.55 + 0.45 * Math.sin(angle * 2 + time * 2)) + (i % 3) * 6 * voice;
+        out[2] = 0.4 + 0.55 * voice;
+      } else if (character.state === "done" && since > 0.6 && since < 1.45) {
+        const flight = since - 0.6;
+        angle = chance[0] * TURN;
+        off = 12 + 145 * chance[1] * (1 - Math.exp(-5 * flight));
+        out[2] = Math.max(0, 1.25 - flight * 1.5);
+      } else if (character.state === "trouble") {
+        out[0] = (chance[0] * 2 - 1) * 150;
+        out[1] = 188 + chance[1] * 9 - 10 * Math.cos(out[0] / 60);
+        out[2] = 0.20 + 0.08 * Math.sin(time * 1.7 + i);
+        return;
+      }
+      const reach = rimAt(angle) + off;
+      out[0] = Math.cos(angle) * reach;
+      out[1] = Math.sin(angle) * reach;
+    }
+
+    function stepLight(character, dt) {
+      character.dawn = Math.min(1, character.dawn + dt * 2);
+      if (!character.swarm) character.swarm = createSwarm();
+      const swarm = character.swarm;
+      const out = swarm.out;
+      if (character.state === "searching") {
+        const aim = pageAngle(Math.floor(character.since / 0.72) % LIGHT_PAGES, character.time);
+        character.beam += Math.atan2(Math.sin(aim - character.beam), Math.cos(aim - character.beam)) * (1 - Math.exp(-9 * dt));
+      } else {
+        character.beam += 1.6 * dt;
+      }
+      // Small characters get fewer and larger points; many small ones look like sand.
+      const shown = character.state === "writing" || character.state === "reading" ? 5 : 3;
+      const quick = character.state === "done" ? 130 : 78;
+      for (let i = 0; i < LIGHT_POINTS; i++) {
+        aimPoint(character, i, out);
+        if (character.tiny && i % 12 > shown && !(character.state === "searching" && i < LIGHT_PAGES * 24)) out[2] = 0;
+        const pullTo = quick * (0.7 + 0.6 * swarm.points[i][2]);
+        for (let axis = 0; axis < 2; axis++) {
+          const at = i * 2 + axis;
+          if (swarm.fresh) swarm.place[at] = out[axis];
+          swarm.speed[at] += ((out[axis] - swarm.place[at]) * pullTo - swarm.speed[at] * 15) * dt;
+          swarm.place[at] += swarm.speed[at] * dt;
+        }
+        swarm.power[i] += (Math.max(0, out[2]) - swarm.power[i]) * (1 - Math.exp(-12 * dt));
+      }
+      swarm.fresh = false;
+    }
+
+    // Compiles in the background where the browser can, so nothing on the page waits for it.
+    function prepareLight() {
+      if (lightPainter !== null || stillMotion.matches) return;
+      lightPainter = false;
+      try {
+        createLightPainter();
+      } catch (e) {
+        lightPainter = false;
+      }
+    }
+
+    function createLightPainter() {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = LIGHT_PIXELS;
+      const gl = canvas.getContext("webgl", { alpha: true, premultipliedAlpha: true, antialias: false, depth: false });
+      if (!gl) return;
+      const quiet = gl.getExtension("KHR_parallel_shader_compile");
+      function program(vertex, fragment) {
+        const made = gl.createProgram();
+        [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]].forEach(function (part) {
+          const shader = gl.createShader(part[0]);
+          gl.shaderSource(shader, part[1]);
+          gl.compileShader(shader);
+          gl.attachShader(made, shader);
+        });
+        gl.bindAttribLocation(made, 0, "a");
+        gl.linkProgram(made);
+        return { made: made, places: {} };
+      }
+      const bands = program("attribute vec4 a; varying vec2 v; void main() { v = a.xy; gl_Position = vec4(a.xy, 0.0, 1.0); }", BAND_SHADER);
+      const dots = program("attribute vec4 a; varying float power; uniform float size; void main() { power = a.w; gl_Position = vec4(a.xy, 0.0, 1.0); gl_PointSize = a.z * size; }", POINT_SHADER);
+      const quad = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1]), gl.STATIC_DRAW);
+      const cloud = gl.createBuffer();
+      const data = new Float32Array(LIGHT_POINTS * 4);
+      gl.enableVertexAttribArray(0);
+      gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, 80, 80, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, bubbleField(80));
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+
+      function drawPoints(character, size) {
+        const swarm = character.swarm;
+        const lean = character.pose.tilt * 0.157;
+        const cos = Math.cos(lean);
+        const sin = Math.sin(lean);
+        let count = 0;
+        for (let i = 0; i < LIGHT_POINTS; i++) {
+          if (swarm.power[i] < 0.01) continue;
+          const x = swarm.place[i * 2];
+          const y = swarm.place[i * 2 + 1];
+          data[count * 4] = (cos * x - sin * y) / LIGHT_REACH;
+          data[count * 4 + 1] = -(sin * x + cos * y - 16 - character.hop) / LIGHT_REACH;
+          data[count * 4 + 2] = 0.56 + 0.38 * swarm.points[i][0];
+          data[count * 4 + 3] = swarm.power[i] * character.calm;
+          count++;
+        }
+        if (!count) return;
+        gl.useProgram(dots.made);
+        gl.uniform1f(dots.places.size, Math.max(4.4, size / 680 * (character.tiny ? 44 : 23)));
+        gl.uniform1f(dots.places.dark, character.dark ? 1 : 0);
+        gl.bindBuffer(gl.ARRAY_BUFFER, cloud);
+        gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+        gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0);
+        gl.drawArrays(gl.POINTS, 0, count);
+      }
+
+      function paint(character) {
+        if (gl.isContextLost()) return;
+        const pose = character.pose;
+        const target = character.halo;
+        const size = target.canvas.width;
+        const ring = character.state === "done" && character.since > 0.62 ? Math.min(1, (character.since - 0.62) / 0.9) : 0;
+        gl.viewport(0, 0, size, size);
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.useProgram(bands.made);
+        gl.uniform4f(bands.places.move, character.hop / 174, pose.tilt * 0.157, pose.squash, 0);
+        gl.uniform4f(bands.places.light, Math.max(0, pose.glow) * character.calm * character.dawn, character.flow, -character.beam, Math.max(0, pose.beam));
+        gl.uniform2f(bands.places.extra, ring < 1 ? ring : 0, character.dark ? 1 : 0);
+        gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+        gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        drawPoints(character, size);
+        target.clearRect(0, 0, size, size);
+        target.drawImage(canvas, 0, LIGHT_PIXELS - size, size, size, 0, 0, size, size);
+      }
+
+      function finish() {
+        const parts = [bands, dots];
+        if (quiet && !gl.isContextLost() && !parts.every(function (part) { return gl.getProgramParameter(part.made, quiet.COMPLETION_STATUS_KHR); })) {
+          setTimeout(finish, 50);
+          return;
+        }
+        if (!parts.every(function (part) { return gl.getProgramParameter(part.made, gl.LINK_STATUS); })) return;
+        ["move", "light", "extra"].forEach(function (name) { bands.places[name] = gl.getUniformLocation(bands.made, name); });
+        ["size", "dark"].forEach(function (name) { dots.places[name] = gl.getUniformLocation(dots.made, name); });
+        lightPainter = paint;
+      }
+      setTimeout(finish, 50);
+    }
+
+    function drawLight(character) {
+      if (!character.halo) {
+        const canvas = document.createElement("canvas");
+        canvas.className = "ai-halo";
+        character.host.prepend(canvas);
+        character.halo = canvas.getContext("2d");
+      }
+      if (character.time > character.nextLook) {
+        character.nextLook = character.time + 0.3;
+        const size = Math.max(64, Math.min(LIGHT_PIXELS, Math.round(character.host.clientWidth * 1.7436 * 2)));
+        if (character.halo.canvas.width !== size) character.halo.canvas.width = character.halo.canvas.height = size;
+        character.tiny = character.host.clientWidth < 90;
+        character.dark = document.documentElement.classList.contains("dark-mode") || character.host.closest(".ai-on-band") !== null;
+      }
+      lightPainter(character);
     }
 
     // One clock for every character that moves and is on screen, at the full speed of the display. The movement is
@@ -1594,6 +2057,10 @@
       moving.forEach(function (character) {
         for (let i = 0; i < steps; i++) stepCharacter(character, 1 / 120);
         drawCharacter(character);
+        if (lightPainter) {
+          stepLight(character, steps / 120);
+          drawLight(character);
+        }
       });
     }
 
@@ -1685,7 +2152,9 @@
     function startThinking(row) {
       row.element.classList.add("ai-msg-thinking");
       row.body.innerHTML = '<div class="ai-thinking" role="status" aria-live="polite"><span class="ai-thinking-status"></span></div>';
-      row.character.set("reading");
+      // One pose for each line of the status.
+      const poses = ["thinking", "searching", "reading", "reading", "writing"];
+      row.character.set(poses[0]);
       const status = row.body.querySelector(".ai-thinking-status");
       const steps = t("thinking");
       let index = 0;
@@ -1696,6 +2165,7 @@
         const next = ticks === 9 ? t("thinkingLong") : steps[index + 1];
         if (ticks > 9 || !next || (index >= steps.length - 1 && ticks !== 9)) return;
         index++;
+        if (poses[index]) row.character.set(poses[index]);
         status.classList.add("ai-fading");
         setTimeout(function () {
           status.textContent = next + "…";
@@ -2066,6 +2536,7 @@
 
       function wakeFab() {
         if (chat.open) return;
+        prepareLight();
         clearTimeout(fabRest);
         fabCharacter.setLive(true);
         fabCharacter.set("done");
@@ -2162,6 +2633,7 @@
         chat.open = open;
         fab.classList.toggle("ai-open", open);
         if (open) {
+          prepareLight();
           clearTimeout(fabRest);
           fabCharacter.setLive(false);
           updatePageContextUI();
