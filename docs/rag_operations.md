@@ -75,7 +75,7 @@ Kalan risk: Kitap 20’yi görebilen bir kullanıcı işaretsiz PISA 2029 metnin
 
 ### Canlı kontrollerin BookStack yükü
 
-Politika modunda her soru yaklaşık 15 BookStack API isteği yapar: aday sayfalar, kitapları ve bölümleri her model çağrısından önce yeniden doğrulanır. Bir doğrulamanın sayfaları yan yana okunur (tüm istekler için toplam 3 okuma). BookStack varsayılan olarak IP başına dakikada 180 istek kabul eder (`API_REQUESTS_PER_MIN`), yani servis dakikada yaklaşık 12 sorudan sonra HTTP 429 alır. Doğrulanamayan sayfa cevaptan çıkarılır; kullanıcı 503 veya "yeterli bilgi bulamadım" görür, logda `Could not verify BookStack page` yazar.
+Politika modunda her soru yaklaşık 15 BookStack API isteği yapar: aday sayfalar, kitapları ve bölümleri her model çağrısından önce yeniden doğrulanır. Bir doğrulamanın sayfaları yan yana okunur (tüm istekler için toplam 3 okuma). BookStack varsayılan olarak IP başına dakikada 180 istek kabul eder (`API_REQUESTS_PER_MIN`), yani servis dakikada yaklaşık 12 sorudan sonra HTTP 429 alır. Sınır BookStack'in `.env` dosyasında `API_REQUESTS_PER_MIN=600` ile yükseltilir; yapılandırma önbelleğe alınmadıysa yeniden başlatma gerekmez. Üretimde 600 ile 4 eşzamanlı istekte dakikada 33 soru hatasız yanıtlandı (2026-12-23). Doğrulanamayan sayfa cevaptan çıkarılır; kullanıcı 503 veya "yeterli bilgi bulamadım" görür, logda `Could not verify BookStack page` yazar.
 
 ### Dış gönderim için sürüm onayı
 
