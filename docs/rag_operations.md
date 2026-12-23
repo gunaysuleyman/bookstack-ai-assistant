@@ -81,6 +81,8 @@ Politika modunda her soru yaklaşık 15 BookStack API isteği yapar: aday sayfal
 
 `RAG_MAX_ACTIVE_SEARCHES=4` ile aynı anda en çok 4 soru işlenir, `RAG_MAX_QUEUED_SEARCHES=20` ile 20 soru sırada bekler. İkisi de varsayılan olarak kapalıdır (0). Sıra doluysa (503) ya da soru süresi içinde sıra gelmediyse (504) yanıtta `"busy": true` bulunur ve widget hata yerine "high traffic" mesajı gösterir. Başka nedenli hatalar bu işareti taşımaz.
 
+Öndeki nginx'te `/api/ai-search` için `proxy_read_timeout` değeri `REQUEST_DEADLINE_SECONDS` değerinden büyük olmalıdır (üretimde 100 sn ve 90 sn). nginx varsayılanı 60 saniyedir; o zaman sırada uzun bekleyen kullanıcı kodsuz bir 504 görür.
+
 ### Hata kayıtları
 
 Hatayla biten her soru `failed_questions` tablosuna saat, kullanıcı, soru, HTTP durumu, sebep (`busy`, `timeout`, `unavailable`, `auth`, `invalid`, `error`), o sırada yazılan uyarılar ve süreyle kaydedilir. Kullanıcı widget'ta aynı kaydın 8 haneli kodunu görür (`X-Error-Code`). Doğrulanamayan kullanıcının sorusu saklanmaz; hiç token göndermeyen istekler yalnız günlüğe yazılır. Tablo son 10.000 kaydı tutar.
