@@ -73,6 +73,10 @@ Görsel kaynakları ve bağlantı hedefleri sayfanın kendi revizyonuyla saklan�
 
 Kalan risk: Kitap 20’yi görebilen bir kullanıcı işaretsiz PISA 2029 metnini sohbete yapıştırabilir; soru ve kullanıcı geçmişindeki işaret taraması bunu azaltır ama tamamen engelleyemez. Görselin piksel içeriği gönderimden önce taranamaz; koruma kaynak doğrulamasıdır.
 
+### Canlı kontrollerin BookStack yükü
+
+Politika modunda her soru yaklaşık 15 BookStack API isteği yapar: aday sayfalar, kitapları ve bölümleri her model çağrısından önce yeniden doğrulanır. Bir doğrulamanın sayfaları yan yana okunur (tüm istekler için toplam 3 okuma). BookStack varsayılan olarak IP başına dakikada 180 istek kabul eder (`API_REQUESTS_PER_MIN`), yani servis dakikada yaklaşık 12 sorudan sonra HTTP 429 alır. Doğrulanamayan sayfa cevaptan çıkarılır; kullanıcı 503 veya "yeterli bilgi bulamadım" görür, logda `Could not verify BookStack page` yazar.
+
 ### Dış gönderim için sürüm onayı
 
 `RAG_APPROVED_REVISIONS_FILE` ayarı, konteynerin içinde okunabilir bir JSON dosyasını gösterir. Dosya pozitif BookStack sayfa kimliklerini tam revizyon özetlerine eşler. Örneğin `{"42":"<64 karakterlik SHA-256>" }`. Boş bir eşleme hiçbir sayfayı onaylamaz. Adayları otomatik olarak dosyaya eklemeyin.
