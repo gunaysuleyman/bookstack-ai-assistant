@@ -7,5 +7,7 @@
 # raw-markdown links that the old parser missed, so they are rebuilt too.
 # pc-v6: pages record the pages BookStack rendered into them ({{@id}} includes) and are held back when one is
 # restricted; pc-v5 pages were indexed without that check.
-SCHEMA_VERSION = "pc-v6"
+# pc-v7: long sections are cut between lines and sentences and table rows keep their column names; pc-v6 joined
+# all lines of a long section into one, so rows and list items ran into each other.
+SCHEMA_VERSION = "pc-v7"
 INDEX_VERSION = "adaptive-2"

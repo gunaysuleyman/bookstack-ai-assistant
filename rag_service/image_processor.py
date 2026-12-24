@@ -16,7 +16,7 @@ from adaptive.provider import complete_llm, redact_secrets
 
 logger = logging.getLogger("ImageProcessor")
 # Raise this when the prompt below changes: stored descriptions of another version are made again at the next sync.
-DEFAULT_IMAGE_PROMPT_VERSION = "v2"
+DEFAULT_IMAGE_PROMPT_VERSION = "v3"
 IMAGE_PROMPT_VERSION = os.getenv("IMAGE_PROMPT_VERSION", DEFAULT_IMAGE_PROMPT_VERSION)
 _DATA_IMAGE = re.compile(r"^data:(image/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=\s]+)$", re.IGNORECASE)
 
@@ -138,7 +138,15 @@ class ImageProcessor:
             "TABLES WITH GROUP HEADINGS: when headings span several columns (merged cells above the column headers), a "
             "separate list of headings and a separate list of columns loses which belongs to which. In part 3 write one "
             "line for each column with its full path instead, for example \"Approval > Finance team > Due date\". "
-            "Leave out a group heading that is not clearly above the column.\n\n"
+            "Leave out a group heading that is not clearly above the column.\n"
+            "SPREADSHEETS: when the letters of the sheet's columns are visible, start the line of each column with its "
+            "letter, for example \"Column H: Approval > Finance team > Due date\". Letters can be missing where columns "
+            "are hidden, so read each letter directly above its own column.\n"
+            "DIAGRAMS WITH GROUPS: when a wheel, chart, map or other diagram places items in sections, colors, rings, "
+            "branches or boxes, listing the sections and the items separately loses which belongs to which. After part 4 "
+            "always add \"5. GROUPS\" with one line for each section that names all its items, for example \"Payments "
+            "(green, top left): invoices, refunds, reminders\". Work it out from the picture: for each item, see which "
+            "section it lies beside or inside. Leave out only an item whose section cannot be seen.\n\n"
             f"Image Hint/Alt Text: '{alt_text}'\n"
             "Output your analysis in structured, clean Markdown with bullet points."
         )

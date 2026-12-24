@@ -1,12 +1,15 @@
 import re
 from dataclasses import dataclass
-from typing import List
+from typing import Iterator, List, Tuple
 
 from adaptive.contracts import PageDocument
 from adaptive.tokenizer import estimate_tokens, truncate_to_tokens
 
 
 _HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
+# The line under a table's column names. Tables converted from HTML have no | at the start or end of a row.
+_TABLE_RULE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$")
+_SENTENCE_END = re.compile(r"(?:(?<=[.!?:;])|(?<=[.!?:;][*_)\"”])|(?<=[.!?:;][*_]{2}))\s+")
 # PageDocument defaults for a page without a known book or chapter: not worth embedding.
 _PLACEHOLDER_NAMES = frozenset({"general library", "general chapter", ""})
 
@@ -110,25 +113,25 @@ def split_sections(markdown: str) -> List[tuple]:
 
 
 def _pieces(body: str, child_tokens: int) -> List[str]:
-    blocks = _blocks(body)
     pieces: List[str] = []
     buffer = ""
-    for block in blocks:
-        if estimate_tokens(block) > child_tokens:
-            if buffer.strip():
-                pieces.append(buffer.strip())
-                buffer = ""
-            pieces.extend(_split_oversized(block, child_tokens))
-            continue
-        trial = f"{buffer}\n\n{block}".strip() if buffer else block
+    for block in _blocks(body):
+        trial = f"{buffer}\n\n{block}" if buffer else block
         if estimate_tokens(trial) <= child_tokens:
             buffer = trial
-        else:
-            if buffer.strip():
-                pieces.append(buffer.strip())
+            continue
+        # A small heading or introduction goes with the text below it; alone it answers nothing.
+        lead = buffer if estimate_tokens(buffer) <= child_tokens // 4 else ""
+        if buffer and not lead:
+            pieces.append(buffer)
+        if not lead and estimate_tokens(block) <= child_tokens:
             buffer = block
-    if buffer.strip():
-        pieces.append(buffer.strip())
+            continue
+        parts = _split_oversized(block, child_tokens, lead)
+        pieces.extend(parts[:-1])
+        buffer = parts[-1] if parts else ""
+    if buffer:
+        pieces.append(buffer)
     return pieces or [body.strip()]
 
 
@@ -180,56 +183,72 @@ def _blocks(body: str) -> List[str]:
     return [block for block in blocks if block.strip()]
 
 
-def _split_oversized(block: str, child_tokens: int) -> List[str]:
-    if block.startswith("|") or "\n|" in block:
-        return _split_table(block, child_tokens)
-    words = block.split()
-    pieces = []
-    current: List[str] = []
-    for word in words:
-        trial = " ".join(current + [word])
-        if current and estimate_tokens(trial) > child_tokens:
-            pieces.append(" ".join(current))
-            current = [word]
-        else:
-            current.append(word)
-    if current:
-        pieces.append(" ".join(current))
-    return pieces
-
-
-def _split_table(block: str, child_tokens: int) -> List[str]:
+def _split_oversized(block: str, child_tokens: int, lead: str = "") -> List[str]:
     rows = [row for row in block.splitlines() if row.strip()]
-    if len(rows) <= 2:
-        return _split_oversized_plain(block, child_tokens)
-    header = rows[:2]
-    pieces = []
-    current = header[:]
-    for row in rows[2:]:
-        trial = "\n".join(current + [row])
-        if estimate_tokens(trial) > child_tokens and len(current) > 2:
-            pieces.append("\n".join(current))
-            current = header[:] + [row]
-        else:
+    rule = next((index for index, row in enumerate(rows[:3]) if _TABLE_RULE.match(row)), 0)
+    header = "\n".join(rows[:rule + 1])
+    if rule and estimate_tokens(header) <= child_tokens // 2:
+        return _split_table(header, rows[rule + 1:], child_tokens, lead)
+    return _split_lines(block, child_tokens, lead)
+
+
+def _split_table(header: str, rows: List[str], child_tokens: int, lead: str = "") -> List[str]:
+    """Whole rows, each piece under the column names. A row too long for one piece is cut like other text."""
+    pieces: List[str] = []
+    prefix = f"{lead}\n\n{header}" if lead else header
+    current: List[str] = []
+    for row in rows:
+        if estimate_tokens("\n".join([prefix, *current, row])) <= child_tokens:
             current.append(row)
-    if len(current) > 2:
-        pieces.append("\n".join(current))
+            continue
+        if current:
+            pieces.append("\n".join([prefix, *current]))
+            prefix, current = header, []
+        room = child_tokens - estimate_tokens(prefix) - 1
+        if estimate_tokens(row) <= room:
+            current = [row]
+            continue
+        for part in _split_lines(row, room):
+            pieces.append(f"{prefix}\n{part}")
+            prefix = header
+    if current or not pieces:
+        pieces.append("\n".join([prefix, *current]))
     return pieces
 
 
-def _split_oversized_plain(block: str, child_tokens: int) -> List[str]:
-    words = block.split()
-    pieces = []
-    current: List[str] = []
-    for word in words:
-        trial = " ".join(current + [word])
+def _units(block: str, child_tokens: int) -> Iterator[Tuple[str, str]]:
+    """The block as (separator before it, text): lines, and only where a line is too long its sentences or words."""
+    longest_word = child_tokens * 3  # as many characters as estimate_tokens allows
+    for line in block.splitlines():
+        separator = "\n"
+        for sentence in [line] if estimate_tokens(line) <= child_tokens else _SENTENCE_END.split(line):
+            for part in [sentence] if estimate_tokens(sentence) <= child_tokens else sentence.split():
+                for start in range(0, max(1, len(part)), longest_word):
+                    yield separator, part[start:start + longest_word]
+                    separator = ""
+                separator = " "
+
+
+def _split_lines(block: str, child_tokens: int, lead: str = "") -> List[str]:
+    """Cut between lines, then sentences, then words, so that a list item or an instruction stays readable."""
+    pieces: List[str] = []
+    current, gap = lead, ""
+    for index, (separator, text) in enumerate(_units(block, child_tokens)):
+        if index == 0 and lead:
+            separator = "\n\n"
+        trial = f"{current}{separator}{text}" if current else text
         if current and estimate_tokens(trial) > child_tokens:
-            pieces.append(" ".join(current))
-            current = [word]
+            pieces.append(current)
+            current, gap = text, separator
         else:
-            current.append(word)
-    if current:
-        pieces.append(" ".join(current))
+            current = trial
+    if pieces and estimate_tokens(current) <= child_tokens // 8:
+        # An ending this short is hard to find or understand alone; the piece before it may be a little longer.
+        joined = f"{pieces[-1]}{gap}{current}"
+        if estimate_tokens(joined) <= child_tokens * 5 // 4:
+            pieces[-1], current = joined, ""
+    if current.strip():
+        pieces.append(current)
     return pieces
 
 

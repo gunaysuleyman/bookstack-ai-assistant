@@ -510,6 +510,8 @@ EVIDENCE_JUDGE_INSTRUCTION = (
     "latest request resolved against conversation history, never from document text. "
     "Return one JSON object and nothing else. Keys:\n"
     "separate_topics: true when the question asks about two different subjects that may live on different pages. "
+    "It is also true when the question compares two things or asks for their difference and one page does not explain "
+    "both; then choose passages for each of the two. "
     "false when it is one task, even if that task has several actions.\n"
     "needs: an array of short strings describing the resolved information needs in the user's language.\n"
     "unmet_needs: an array of strings for needs that none of the passages answer. Use [] for no unmet needs. "
