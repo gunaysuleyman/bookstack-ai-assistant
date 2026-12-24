@@ -10,6 +10,8 @@ _HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
 # The line under a table's column names. Tables converted from HTML have no | at the start or end of a row.
 _TABLE_RULE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$")
 _SENTENCE_END = re.compile(r"(?:(?<=[.!?:;])|(?<=[.!?:;][*_)\"”])|(?<=[.!?:;][*_]{2}))\s+")
+# A line that only announces what follows: a heading, a bold line, or words that end with a colon.
+_LABEL = re.compile(r"^\s*(?:[-*+\u2022]\s+)?(?:#{1,6}\s+\S.*|\*\*[^*]+\*\*:?|[^|]*:[*_]{0,3})\s*$")
 # PageDocument defaults for a page without a known book or chapter: not worth embedding.
 _PLACEHOLDER_NAMES = frozenset({"general library", "general chapter", ""})
 
@@ -121,11 +123,12 @@ def _pieces(body: str, child_tokens: int) -> List[str]:
             buffer = trial
             continue
         # A small heading or introduction goes with the text below it; alone it answers nothing.
-        lead = buffer if estimate_tokens(buffer) <= child_tokens // 4 else ""
-        if buffer and not lead:
-            pieces.append(buffer)
-        if not lead and estimate_tokens(block) <= child_tokens:
-            buffer = block
+        full, lead = ("", buffer) if estimate_tokens(buffer) <= child_tokens // 4 else _cut_labels(buffer, child_tokens)
+        if full:
+            pieces.append(full)
+        trial = f"{lead}\n\n{block}" if lead else block
+        if estimate_tokens(trial) <= child_tokens:
+            buffer = trial
             continue
         parts = _split_oversized(block, child_tokens, lead)
         pieces.extend(parts[:-1])
@@ -133,6 +136,18 @@ def _pieces(body: str, child_tokens: int) -> List[str]:
     if buffer:
         pieces.append(buffer)
     return pieces or [body.strip()]
+
+
+def _cut_labels(text: str, child_tokens: int) -> Tuple[str, str]:
+    """The text without the headings at its end, and those headings: they belong to what comes next."""
+    lines = text.splitlines()
+    end = len(lines)
+    while end and (not lines[end - 1].strip() or _LABEL.match(lines[end - 1])):
+        end -= 1
+    labels = "\n".join(lines[end:]).strip("\n")
+    if not end or not labels.strip() or estimate_tokens(labels) > child_tokens // 4:
+        return text, ""
+    return "\n".join(lines[:end]).rstrip(), labels
 
 
 def _blocks(body: str) -> List[str]:
@@ -234,12 +249,19 @@ def _split_lines(block: str, child_tokens: int, lead: str = "") -> List[str]:
     pieces: List[str] = []
     current, gap = lead, ""
     for index, (separator, text) in enumerate(_units(block, child_tokens)):
+        limit = child_tokens
         if index == 0 and lead:
-            separator = "\n\n"
+            # Better a slightly longer piece than a heading alone.
+            separator, limit = "\n\n", child_tokens * 5 // 4
         trial = f"{current}{separator}{text}" if current else text
-        if current and estimate_tokens(trial) > child_tokens:
-            pieces.append(current)
-            current, gap = text, separator
+        if current and estimate_tokens(trial) > limit:
+            full, labels = _cut_labels(current, child_tokens) if separator == "\n" else (current, "")
+            if labels and estimate_tokens(f"{labels}\n{text}") <= child_tokens:
+                pieces.append(full)
+                current, gap = f"{labels}\n{text}", separator
+            else:
+                pieces.append(current)
+                current, gap = text, separator
         else:
             current = trial
     if pieces and estimate_tokens(current) <= child_tokens // 8:

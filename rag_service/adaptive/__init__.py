@@ -9,5 +9,6 @@
 # restricted; pc-v5 pages were indexed without that check.
 # pc-v7: long sections are cut between lines and sentences and table rows keep their column names; pc-v6 joined
 # all lines of a long section into one, so rows and list items ran into each other.
-SCHEMA_VERSION = "pc-v7"
+# pc-v8: a heading at the end of a passage moves to the passage with the text below it.
+SCHEMA_VERSION = "pc-v8"
 INDEX_VERSION = "adaptive-2"
