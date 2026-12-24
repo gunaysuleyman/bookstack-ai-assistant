@@ -384,14 +384,34 @@
     line-height: 1;
     color: #7fb3d1;
     white-space: nowrap;
+    /* Sideways and up-and-down run at different speeds, so each word drifts along its own curve. */
+    animation: aiDriftX var(--ai-drift-x, 5s) ease-in-out infinite alternate, aiDriftY var(--ai-drift-y, 4s) ease-in-out infinite alternate;
   }
 
-  #ai-chat-panel .ai-scene h2 {
+  .ai-talking .ai-scene-word {
+    animation-play-state: paused;
+  }
+
+  @keyframes aiDriftX {
+    from { translate: -7px 0; }
+    to { translate: 7px 0; }
+  }
+
+  @keyframes aiDriftY {
+    from { transform: translateY(8px) rotate(-1.5deg); }
+    to { transform: translateY(-8px) rotate(1.5deg); }
+  }
+
+  /* Anchored at the bottom: a greeting of two lines on a narrow phone moves the heading up. */
+  .ai-scene-text {
     position: absolute;
     left: 20px;
     right: 20px;
-    bottom: 44px;
-    margin: 0;
+    bottom: 17px;
+  }
+
+  #ai-chat-panel .ai-scene h2 {
+    margin: 0 0 7px;
     font-family: var(--ai-heading);
     font-size: 22px;
     font-weight: 500;
@@ -400,10 +420,6 @@
   }
 
   #ai-chat-panel .ai-scene p {
-    position: absolute;
-    left: 20px;
-    right: 20px;
-    bottom: 17px;
     margin: 0;
     font-size: 14px;
     line-height: 1.4;
@@ -2315,12 +2331,15 @@
       if (document.getElementById("ai-search-fab")) return;
 
       // "Question" in some of the languages people ask in. Decoration only.
+      // The last two numbers are the seconds for one drift sideways and one up or down.
       const words = [
-        ["Question", "7%", "30px", 17, 0.85], ["Frage", "13%", "104px", 14, 0.5], ["質問", "80%", "28px", 19, 0.8],
-        ["Pregunta", "73%", "112px", 15, 0.7], ["Ερώτηση", "4%", "66px", 13, 0.4], ["Vraag", "84%", "72px", 13, 0.45]
-      ].map(function (word) {
+        ["Question", "7%", "30px", 17, 0.85, 5.3, 3.4], ["Frage", "13%", "104px", 14, 0.5, 4.6, 3.9],
+        ["質問", "80%", "28px", 19, 0.8, 4.9, 3.7], ["Pregunta", "73%", "112px", 15, 0.7, 5.7, 3.2],
+        ["Ερώτηση", "4%", "66px", 13, 0.4, 6.1, 4.3], ["Vraag", "84%", "72px", 13, 0.45, 5.1, 4.1]
+      ].map(function (word, index) {
         return '<span class="ai-scene-word" aria-hidden="true" style="left:' + word[1] + ";top:" + word[2] +
-          ";font-size:" + word[3] + "px;opacity:" + word[4] + '">' + word[0] + "</span>";
+          ";font-size:" + word[3] + "px;opacity:" + word[4] + ";--ai-drift-x:" + word[5] + "s;--ai-drift-y:" + word[6] +
+          "s;animation-delay:-" + (index * 1.7 + 1).toFixed(1) + "s,-" + (index * 2.3 + 1).toFixed(1) + 's">' + word[0] + "</span>";
       }).join("");
 
       const widgetHTML = `
@@ -2339,8 +2358,10 @@
           <div class="ai-scene ai-on-band">
             ${words}
             <div id="ai-scene-character"></div>
-            <h2>${escapeHtml(t("sceneTitle"))}</h2>
-            <p>${escapeHtml(t("greeting"))}</p>
+            <div class="ai-scene-text">
+              <h2>${escapeHtml(t("sceneTitle"))}</h2>
+              <p>${escapeHtml(t("greeting"))}</p>
+            </div>
           </div>
           <div class="ai-chat-messages" id="ai-chat-messages" tabindex="-1"></div>
           <div class="ai-sr" id="ai-chat-announce" aria-live="polite"></div>
