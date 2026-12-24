@@ -19,7 +19,7 @@ import unicodedata
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 from adaptive.contracts import PageDocument
 from adaptive.denylist import RestrictedIdentifiers, normalize_outbound
@@ -28,6 +28,7 @@ from adaptive.internal_links import bookstack_hosts, internal_link_refs
 logger = logging.getLogger("EgressPolicy")
 
 _INVISIBLE = re.compile("[­͏؜᠎​-‏‪-‮⁠-⁤﻿]")
+_JSON_START = re.compile(r"(?m)^[ \t]*[\[{]")
 _PAGE_ID_FIELD = re.compile(r"page_id\\?[\"']?\s*[:=]\s*(-?\d+)")
 _BOOK_ID_FIELD = re.compile(r"book_id\\?[\"']?\s*[:=]\s*(-?\d+)")
 _CHAPTER_ID_FIELD = re.compile(r"chapter_id\\?[\"']?\s*[:=]\s*(-?\d+)")
@@ -373,6 +374,59 @@ def _referenced_page_ids(value: Any, texts: Sequence[str]) -> set:
     return found
 
 
+class _Pairs(list):
+    """The members of a JSON object; a repeated key keeps every value."""
+
+
+_JSON = json.JSONDecoder(object_pairs_hook=_Pairs)
+
+
+def _json_leaves(value: Any) -> Iterator[str]:
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            yield item
+        elif isinstance(item, _Pairs):
+            for key, child in item:
+                stack.extend((key, child))
+        elif isinstance(item, list):
+            stack.extend(item)
+
+
+def _split_json(text: str) -> Tuple[str, List[str]]:
+    """The text outside the JSON values that start a line, and the decoded strings inside them. Text that is
+    not valid JSON stays as it is."""
+    plain, leaves, position = [], [], 0
+    for match in _JSON_START.finditer(text):
+        start = match.end() - 1
+        if start < position:
+            continue
+        try:
+            value, end = _JSON.raw_decode(text, start)
+        except (ValueError, RecursionError):
+            continue
+        plain.append(text[position:start])
+        leaves.extend(_json_leaves(value))
+        position = end
+    plain.append(text[position:])
+    return "\n".join(plain), leaves
+
+
+def _link_texts(text: str) -> Iterator[str]:
+    """What a link check has to read. In JSON a line break is written as a backslash and an n, and a link check
+    reads a backslash as a slash, so "pages" at the end of a line looked like the link pages/n. JSON is therefore
+    decoded first. A decoded string is checked as it is, and once more decoded if it holds JSON itself."""
+    plain, leaves = _split_json(text)
+    yield plain
+    for leaf in leaves:
+        yield leaf
+        inner_plain, inner = _split_json(leaf)
+        if inner:
+            yield inner_plain
+            yield from inner
+
+
 class EgressGuard:
     """Checks every outbound body. ``require_denylist`` (the service) refuses everything until the restricted
     identifiers were loaded from BookStack; unit tests may run without them."""
@@ -398,7 +452,10 @@ class EgressGuard:
             if category is not None:
                 raise EgressDenied(f"{kind}/{purpose}: {category} in outbound request", category)
         hosts = bookstack_hosts()
-        links = [target for text in normalized for target in internal_link_refs(text, hosts)]
+        links = [
+            target for text in texts for part in _link_texts(text)
+            for target in internal_link_refs(normalize_outbound(part), hosts)
+        ]
         if any(target.kind != "page_id" or target.key[0] not in declared for target in links):
             # Stored text never keeps internal links; one here is unresolved or points at an undeclared page.
             raise EgressDenied(
