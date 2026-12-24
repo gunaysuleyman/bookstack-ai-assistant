@@ -385,7 +385,8 @@
     color: #7fb3d1;
     white-space: nowrap;
     /* Sideways and up-and-down run at different speeds, so each word drifts along its own curve. */
-    animation: aiDriftX var(--ai-drift-x, 5s) ease-in-out infinite alternate, aiDriftY var(--ai-drift-y, 4s) ease-in-out infinite alternate;
+    animation: aiDriftX var(--ai-drift-x) ease-in-out infinite alternate, aiDriftY var(--ai-drift-y) ease-in-out infinite alternate,
+      aiWordTurn var(--ai-word-turn) ease-in-out infinite;
   }
 
   .ai-talking .ai-scene-word {
@@ -400,6 +401,13 @@
   @keyframes aiDriftY {
     from { transform: translateY(8px) rotate(-1.5deg); }
     to { transform: translateY(-8px) rotate(1.5deg); }
+  }
+
+  /* The word is replaced by the next language at the moment it cannot be seen. */
+  @keyframes aiWordTurn {
+    0% { opacity: 0; scale: 0.8; }
+    16%, 84% { opacity: var(--ai-word-opacity); scale: 1; }
+    100% { opacity: 0; scale: 1.08; }
   }
 
   /* Anchored at the bottom: a greeting of two lines on a narrow phone moves the heading up. */
@@ -2330,16 +2338,21 @@
     function injectWidgetDOM() {
       if (document.getElementById("ai-search-fab")) return;
 
-      // "Question" in some of the languages people ask in. Decoration only.
-      // The last two numbers are the seconds for one drift sideways and one up or down.
-      const words = [
-        ["Question", "7%", "30px", 17, 0.85, 5.3, 3.4], ["Frage", "13%", "104px", 14, 0.5, 4.6, 3.9],
-        ["質問", "80%", "28px", 19, 0.8, 4.9, 3.7], ["Pregunta", "73%", "112px", 15, 0.7, 5.7, 3.2],
-        ["Ερώτηση", "4%", "66px", 13, 0.4, 6.1, 4.3], ["Vraag", "84%", "72px", 13, 0.45, 5.1, 4.1]
-      ].map(function (word, index) {
-        return '<span class="ai-scene-word" aria-hidden="true" style="left:' + word[1] + ";top:" + word[2] +
-          ";font-size:" + word[3] + "px;opacity:" + word[4] + ";--ai-drift-x:" + word[5] + "s;--ai-drift-y:" + word[6] +
-          "s;animation-delay:-" + (index * 1.7 + 1).toFixed(1) + "s,-" + (index * 2.3 + 1).toFixed(1) + 's">' + word[0] + "</span>";
+      // "Question" in some of the languages people ask in. Decoration only. Each place shows its own words in turn,
+      // so no word is there twice. Then: position, size, opacity, seconds for one drift sideways, one up or down, one word.
+      const wordPlaces = [
+        [["Question", "Kérdés", "Galdera", "Fråga", "Spurning"], "left:7%;top:30px", 17, 0.85, 5.3, 3.4, 7.4],
+        [["Frage", "Swali", "Soru", "Ceist", "Հարց"], "left:13%;top:104px", 14, 0.5, 4.6, 3.9, 6.6],
+        [["質問", "سؤال", "질문", "שאלה", "问题"], "right:11%;top:28px", 19, 0.8, 4.9, 3.7, 6.9],
+        [["Pregunta", "Pytanie", "Kysymys", "Pergunta", "Küsimus"], "right:9%;top:112px", 15, 0.7, 5.7, 3.2, 7.9],
+        [["Ερώτηση", "Питання", "კითხვა", "Otázka", "Въпрос"], "left:4%;top:69px", 13, 0.45, 6.1, 4.3, 7.1],
+        [["Vraag", "प्रश्न", "Câu hỏi", "คำถาม", "Domanda"], "right:6%;top:72px", 13, 0.5, 5.1, 4.1, 6.3]
+      ];
+      const words = wordPlaces.map(function (place, index) {
+        return '<span class="ai-scene-word" aria-hidden="true" style="' + place[1] + ";font-size:" + place[2] + "px;opacity:" + place[3] +
+          ";--ai-word-opacity:" + place[3] + ";--ai-drift-x:" + place[4] + "s;--ai-drift-y:" + place[5] + "s;--ai-word-turn:" + place[6] +
+          "s;animation-delay:-" + (index * 1.7 + 1).toFixed(1) + "s,-" + (index * 2.3 + 1).toFixed(1) +
+          "s,-" + (1 + (index * 5 % 6) * 0.8).toFixed(1) + 's">' + place[0][0] + "</span>";
       }).join("");
 
       const widgetHTML = `
@@ -2382,6 +2395,16 @@
       if (document.body) {
         document.body.insertAdjacentHTML("beforeend", widgetHTML);
       }
+
+      Array.from(document.querySelectorAll(".ai-scene-word")).forEach(function (element, index) {
+        const texts = wordPlaces[index][0];
+        let shown = 0;
+        element.addEventListener("animationiteration", function (event) {
+          if (event.animationName !== "aiWordTurn") return;
+          shown = (shown + 1) % texts.length;
+          element.textContent = texts[shown];
+        });
+      });
     }
 
     function isUserLoggedIn() {
