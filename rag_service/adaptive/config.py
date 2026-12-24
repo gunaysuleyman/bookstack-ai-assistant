@@ -123,7 +123,7 @@ def load_settings() -> Settings:
         max_query_chars=int(os.getenv("MAX_QUERY_CHARS", "2000")),
         max_history_messages=int(os.getenv("MAX_HISTORY_MESSAGES", "12")),
         max_history_chars=int(os.getenv("MAX_HISTORY_CHARS", "4000")),
-        image_prompt_version=os.getenv("IMAGE_PROMPT_VERSION", "v1"),
+        image_prompt_version=os.getenv("IMAGE_PROMPT_VERSION", "v2"),
         tools_enabled=_flag("ADAPTIVE_TOOLS", "1"),
         max_tool_result_passages=int(os.getenv("MAX_TOOL_RESULT_PASSAGES", "8")),
         catalog_book_page_size=int(os.getenv("CATALOG_BOOK_PAGE_SIZE", "20")),

@@ -15,7 +15,9 @@ from adaptive.egress_policy import EgressDenied, authorize_outbound
 from adaptive.provider import complete_llm, redact_secrets
 
 logger = logging.getLogger("ImageProcessor")
-IMAGE_PROMPT_VERSION = os.getenv("IMAGE_PROMPT_VERSION", "v1")
+# Raise this when the prompt below changes: stored descriptions of another version are made again at the next sync.
+DEFAULT_IMAGE_PROMPT_VERSION = "v2"
+IMAGE_PROMPT_VERSION = os.getenv("IMAGE_PROMPT_VERSION", DEFAULT_IMAGE_PROMPT_VERSION)
 _DATA_IMAGE = re.compile(r"^data:(image/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=\s]+)$", re.IGNORECASE)
 
 # (src, containing page id) -> page ids whose policy must allow the image, or None when its origin is unknown.
@@ -132,7 +134,11 @@ class ImageProcessor:
             "1. SCREEN / UI CONTEXT: Identify what interface, window, dialog, page, or diagram is shown.\n"
             "2. INTERACTIVE ELEMENTS & STATE: List visible buttons, tabs, input fields, checkboxes (and whether they are checked/selected), dropdowns, and any highlighted/circled elements.\n"
             "3. EXACT OCR TEXT: Transcribe all readable text, labels, headers, error messages, and table content visible in the image.\n"
-            "4. ACTION/PROCEDURE: Explain what action, setting, or workflow step this image illustrates.\n\n"
+            "4. ACTION/PROCEDURE: Explain what action, setting, or workflow step this image illustrates.\n"
+            "TABLES WITH GROUP HEADINGS: when headings span several columns (merged cells above the column headers), a "
+            "separate list of headings and a separate list of columns loses which belongs to which. In part 3 write one "
+            "line for each column with its full path instead, for example \"Approval > Finance team > Due date\". "
+            "Leave out a group heading that is not clearly above the column.\n\n"
             f"Image Hint/Alt Text: '{alt_text}'\n"
             "Output your analysis in structured, clean Markdown with bullet points."
         )
@@ -162,7 +168,8 @@ class ImageProcessor:
             purpose="image_indexing",
             timeout_s=90.0 if high_budget else 60.0,
             max_retries=0,
-            max_output_tokens=4000 if high_budget else 1000,
+            # Reasoning counts against this limit; a wide table needs more than 4000, and a cut-off description is lost.
+            max_output_tokens=8000 if high_budget else 1000,
             reasoning_effort=self.vision_reasoning_effort,
             egress_page_ids=page_ids,
             egress_kind="vision",
