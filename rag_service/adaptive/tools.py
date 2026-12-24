@@ -4,7 +4,7 @@ import logging
 import operator
 import re
 from itertools import zip_longest
-from typing import Any, Callable, Dict, List, Literal, Optional
+from typing import Any, Callable, Dict, Iterable, List, Literal, Optional
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -621,6 +621,14 @@ def _markdown_table_rows(text: str) -> List[Dict[str, str]]:
     return [dict(zip(headers, row)) for row in cells[2:]]
 
 
+def _short_names(chunk_ids: Iterable[str]) -> Dict[str, str]:
+    """Short name to chunk id. A model often miscopies the long random beginning of an id, and its choice is then lost."""
+    names: Dict[str, List[str]] = {}
+    for chunk_id in chunk_ids:
+        names.setdefault(chunk_id.rsplit("_", 1)[-1], []).append(chunk_id)
+    return {name: ids[0] for name, ids in names.items() if name and len(ids) == 1}
+
+
 def evidence_judge_prompt(
     question: str,
     budget: int,
@@ -637,6 +645,7 @@ def evidence_judge_prompt(
     if search_queries:
         lines.append("SEARCH QUERIES:\n" + "\n".join(item for item in search_queries if item))
     lines.extend([f"PASSAGE_BUDGET:\n{budget}", "PASSAGES:"])
+    short = {chunk_id: name for name, chunk_id in _short_names({item.get("chunk_id") or "" for item in passages}).items()}
     for item in passages:
         body = item.get("text") or ""
         table_rows = _markdown_table_rows(body) if include_metadata else []
@@ -645,7 +654,7 @@ def evidence_judge_prompt(
         lines.append(
             json.dumps(
                 {
-                    "chunk_id": item.get("chunk_id"),
+                    "chunk_id": short.get(item.get("chunk_id"), item.get("chunk_id")),
                     "page_id": item.get("page_id"),
                     **({"title": item.get("title", ""), "heading": item.get("heading", "")} if include_metadata else {}),
                     "text": body,
@@ -678,10 +687,15 @@ def parse_evidence_judgment(text: str, allowed_ids: set, *, require_partial_supp
         return None
     needs = [str(item).strip() for item in data.get("needs") or [] if str(item).strip()][:3]
     unmet = [str(item).strip() for item in data.get("unmet_needs") or [] if str(item).strip()][:3]
+    names = _short_names(allowed_ids)
+
+    def known(item: str) -> str:
+        return item if item in allowed_ids else names.get(item.rsplit("_", 1)[-1], "")
+
     chunk_ids = []
     for item in data.get("use_chunk_ids") or []:
-        chunk_id = str(item)
-        if chunk_id in allowed_ids and chunk_id not in chunk_ids:
+        chunk_id = known(str(item))
+        if chunk_id and chunk_id not in chunk_ids:
             chunk_ids.append(chunk_id)
     coverage = data.get("coverage")
     if coverage is not None and (not isinstance(coverage, str) or coverage not in {"complete", "partial", "none"}):
@@ -710,7 +724,8 @@ def parse_evidence_judgment(text: str, allowed_ids: set, *, require_partial_supp
         support = data.get("partial_support_chunk_ids", [])
         if not isinstance(support, list) or not all(isinstance(item, str) for item in support):
             return None
-        chunk_ids = [chunk_id for chunk_id in chunk_ids if chunk_id in support]
+        supported = {known(item) for item in support}
+        chunk_ids = [chunk_id for chunk_id in chunk_ids if chunk_id in supported]
         if not chunk_ids:
             coverage = "none"
     return {
